@@ -1,0 +1,171 @@
+package cli
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	"github.com/joedursun/kanban/internal/kanban"
+)
+
+func (a *app) taskCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "task", Short: "Add, list, show, move, and remove tasks"}
+	cmd.AddCommand(a.taskAddCmd(), a.taskListCmd(), a.taskShowCmd(), a.taskMoveCmd(), a.taskRmCmd())
+	return cmd
+}
+
+// printTask prints one task with its links and checklists.
+func (a *app) printTask(t kanban.Task) error {
+	return a.print(t, func(w io.Writer) {
+		fmt.Fprintf(w, "%s  %s\nstatus: %s\n", t.Key, t.Title, t.Status)
+		if t.Project != nil {
+			fmt.Fprintf(w, "project: %s\n", t.Project.Name)
+		}
+		if len(t.Labels) > 0 {
+			names := make([]string, len(t.Labels))
+			for i, l := range t.Labels {
+				names[i] = l.Name
+			}
+			fmt.Fprintf(w, "labels: %s\n", strings.Join(names, ", "))
+		}
+		for _, l := range t.Links {
+			fmt.Fprintln(w, strings.TrimSpace("link: "+l.Label+" "+l.URL))
+		}
+		if t.Description != "" {
+			fmt.Fprintf(w, "\n%s\n", t.Description)
+		}
+		for _, cl := range t.Checklists {
+			ordered := ""
+			if cl.Ordered {
+				ordered = " (ordered)"
+			}
+			fmt.Fprintf(w, "\n%s%s\n", cmp.Or(cl.Title, "Checklist"), ordered)
+			for i, it := range cl.Items {
+				mark, note := " ", ""
+				if it.Done {
+					mark = "x"
+				}
+				if it.Blocked {
+					note = "  (blocked)"
+				}
+				fmt.Fprintf(w, "  [%s] %d. %s%s\n", mark, i+1, it.Text, note)
+			}
+		}
+	})
+}
+
+func (a *app) taskAddCmd() *cobra.Command {
+	var in kanban.CreateTaskInput
+	var status string
+	cmd := &cobra.Command{
+		Use:   "add <title>",
+		Short: "Add a task at the bottom of a column",
+		Args:  cobra.ExactArgs(1),
+		RunE: a.run(func(ctx context.Context, svc *kanban.Service, args []string) error {
+			in.Title, in.Status = args[0], kanban.Status(status)
+			t, err := svc.CreateTask(ctx, in)
+			if err != nil {
+				return err
+			}
+			return a.printTask(t)
+		}),
+	}
+	f := cmd.Flags()
+	f.StringVarP(&status, "status", "s", "", "status (default todo)")
+	f.StringVarP(&in.Project, "project", "p", "", "project name or id")
+	f.StringArrayVarP(&in.Labels, "label", "l", nil, "label name; repeat for more")
+	f.StringArrayVar(&in.Links, "link", nil, "pull request URL, ticket URL, ticket ID, or URL; repeat for more")
+	f.StringVarP(&in.Description, "description", "d", "", "description")
+	return cmd
+}
+
+func (a *app) taskListCmd() *cobra.Command {
+	var f kanban.TaskFilter
+	var statuses []string
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List tasks",
+		Args:  cobra.NoArgs,
+		RunE: a.run(func(ctx context.Context, svc *kanban.Service, _ []string) error {
+			for _, st := range statuses {
+				f.Status = append(f.Status, kanban.Status(st))
+			}
+			tasks, err := svc.ListTasks(ctx, f)
+			if err != nil {
+				return err
+			}
+			return a.print(map[string][]kanban.Task{"tasks": tasks}, func(w io.Writer) {
+				tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+				for _, t := range tasks {
+					project := ""
+					if t.Project != nil {
+						project = t.Project.Name
+					}
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", t.Key, t.Status, project, t.Title)
+				}
+				tw.Flush()
+			})
+		}),
+	}
+	fl := cmd.Flags()
+	fl.StringVar(&f.View, "view", "", "active (default), backlog, or all")
+	fl.StringArrayVarP(&statuses, "status", "s", nil, "status; repeat for more")
+	fl.StringVarP(&f.Project, "project", "p", "", "project name or id; 0 or none for tasks with no project")
+	fl.StringArrayVarP(&f.Labels, "label", "l", nil, "label name or id; repeat to require more")
+	fl.StringVarP(&f.Query, "query", "q", "", "text in the title, description, key, or link labels")
+	return cmd
+}
+
+// taskRefCmd returns a command whose first argument is a task reference.
+func (a *app) taskRefCmd(use, short string, nargs int, fn func(ctx context.Context, svc *kanban.Service, id int64, args []string) error) *cobra.Command {
+	return &cobra.Command{
+		Use:   use,
+		Short: short,
+		Args:  cobra.ExactArgs(nargs),
+		RunE: a.run(func(ctx context.Context, svc *kanban.Service, args []string) error {
+			id, err := kanban.ParseTaskRef(args[0])
+			if err != nil {
+				return err
+			}
+			return fn(ctx, svc, id, args)
+		}),
+	}
+}
+
+func (a *app) taskShowCmd() *cobra.Command {
+	return a.taskRefCmd("show <task>", "Show a task with its links and checklists", 1,
+		func(ctx context.Context, svc *kanban.Service, id int64, _ []string) error {
+			t, err := svc.GetTask(ctx, id)
+			if err != nil {
+				return err
+			}
+			return a.printTask(t)
+		})
+}
+
+func (a *app) taskMoveCmd() *cobra.Command {
+	return a.taskRefCmd("move <task> <status>", "Move a task to the bottom of a column", 2,
+		func(ctx context.Context, svc *kanban.Service, id int64, args []string) error {
+			t, err := svc.MoveTask(ctx, id, kanban.MoveInput{Status: kanban.Status(args[1])})
+			if err != nil {
+				return err
+			}
+			return a.printTask(t)
+		})
+}
+
+func (a *app) taskRmCmd() *cobra.Command {
+	return a.taskRefCmd("rm <task>", "Delete a task", 1,
+		func(ctx context.Context, svc *kanban.Service, id int64, _ []string) error {
+			if err := svc.DeleteTask(ctx, id); err != nil {
+				return err
+			}
+			key := kanban.TaskKey(id)
+			return a.print(map[string]string{"deleted": key}, func(w io.Writer) { fmt.Fprintf(w, "deleted %s\n", key) })
+		})
+}

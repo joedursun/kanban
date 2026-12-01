@@ -1,0 +1,115 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os/exec"
+	"os/signal"
+	"runtime"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/joedursun/kanban/internal/httpapi"
+	"github.com/joedursun/kanban/internal/kanban"
+	"github.com/joedursun/kanban/internal/web"
+)
+
+// devStatic is the frontend source directory that --dev serves, relative to the repo root.
+const devStatic = "internal/web/static"
+
+func (a *app) serveCmd() *cobra.Command {
+	var port int
+	var open, dev bool
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Run the web UI, REST API, and MCP endpoint",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+			if err != nil {
+				return portError(port)
+			}
+			defer ln.Close()
+			return a.withService(func(svc *kanban.Service) error {
+				log := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
+				opts := httpapi.Options{Logger: log}
+				if dev {
+					opts.Static = web.DirFS(devStatic)
+				}
+				api, err := httpapi.New(svc, opts)
+				if err != nil {
+					return err
+				}
+				defer api.Close()
+				return serve(cmd.Context(), ln, api, log, a.db, open)
+			})
+		},
+	}
+	f := cmd.Flags()
+	f.IntVar(&port, "port", 4747, "port on 127.0.0.1")
+	f.BoolVar(&open, "open", false, "open the UI in the default browser")
+	f.BoolVar(&dev, "dev", false, "serve "+devStatic+" from disk in place of the embedded files")
+	return cmd
+}
+
+// serve runs the HTTP server until SIGINT or SIGTERM, then shuts it down.
+func serve(ctx context.Context, ln net.Listener, api *httpapi.Server, log *slog.Logger, db string, open bool) error {
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	url := "http://" + ln.Addr().String()
+	srv := &http.Server{Handler: api, ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelError)}
+	srv.RegisterOnShutdown(api.Close)
+	log.Info("kanban is running", "url", url, "db", db,
+		"mcp", "claude mcp add --transport http --scope user kanban "+url+"/mcp")
+
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	if open {
+		if err := openBrowser(url); err != nil {
+			log.Error("open browser", "err", err)
+		}
+	}
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// portError tells whether a kanban server already uses the port.
+func portError(port int) error {
+	base := "http://127.0.0.1:" + strconv.Itoa(port)
+	client := http.Client{Timeout: time.Second}
+	if resp, err := client.Get(base + "/api/meta"); err == nil {
+		defer resp.Body.Close()
+		var meta struct {
+			KeyPrefix string `json:"key_prefix"`
+		}
+		if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&meta) == nil && meta.KeyPrefix != "" {
+			return fmt.Errorf("kanban is already running at %s", base)
+		}
+	}
+	return fmt.Errorf("port %d is in use, choose a different one with --port", port)
+}
+
+func openBrowser(url string) error {
+	name := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		name = "open"
+	}
+	return exec.Command(name, url).Start()
+}

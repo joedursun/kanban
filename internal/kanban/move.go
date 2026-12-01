@@ -1,0 +1,97 @@
+package kanban
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+)
+
+// MoveTask changes the status of a task, its position in the column, or both.
+func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, error) {
+	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+		if in.BeforeID != nil && in.AfterID != nil {
+			return 0, invalid("", "give at most one of before_id and after_id")
+		}
+		from, pos, completed, err := taskPlace(ctx, tx, id)
+		if err != nil {
+			return 0, err
+		}
+		to := cmp.Or(in.Status, from)
+		if err := checkStatus(to); err != nil {
+			return 0, err
+		}
+		now := s.stamp()
+		if to == Done {
+			if in.BeforeID != nil || in.AfterID != nil {
+				return 0, invalid("", "done has no manual order, so a move to done takes no before or after task")
+			}
+			if from != Done {
+				completed = sql.NullString{String: now, Valid: true}
+			}
+			if err := closeGap(ctx, tx, from, pos); err != nil {
+				return 0, err
+			}
+			_, err := tx.ExecContext(ctx, "UPDATE tasks SET status = ?, position = 0, completed_at = ?, updated_at = ? WHERE id = ?",
+				Done, completed, now, id)
+			return id, err
+		}
+
+		anchor, after := in.BeforeID, false
+		if in.AfterID != nil {
+			anchor, after = in.AfterID, true
+		}
+		if anchor != nil {
+			ast, _, _, err := taskPlace(ctx, tx, *anchor)
+			if CodeOf(err) == CodeNotFound || (err == nil && (ast != to || *anchor == id)) {
+				return 0, invalid("", "anchor %s must be a different task in status %s", TaskKey(*anchor), to)
+			}
+			if err != nil {
+				return 0, err
+			}
+		}
+		if err := closeGap(ctx, tx, from, pos); err != nil {
+			return 0, err
+		}
+
+		var target int
+		if anchor != nil {
+			// Read the anchor again because closeGap can shift it.
+			if _, target, _, err = taskPlace(ctx, tx, *anchor); err != nil {
+				return 0, err
+			}
+			if after {
+				target++
+			}
+		} else if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM tasks WHERE status = ? AND id != ?", to, id).Scan(&target); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET position = position + 1 WHERE status = ? AND position >= ? AND id != ?",
+			to, target, id); err != nil {
+			return 0, err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE tasks SET status = ?, position = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
+			to, target, now, id)
+		return id, err
+	})
+}
+
+// taskPlace returns the status, the position, and completed_at of a task.
+func taskPlace(ctx context.Context, tx *sql.Tx, id int64) (Status, int, sql.NullString, error) {
+	var st Status
+	var pos int
+	var completed sql.NullString
+	err := tx.QueryRowContext(ctx, "SELECT status, position, completed_at FROM tasks WHERE id = ?", id).Scan(&st, &pos, &completed)
+	if err == sql.ErrNoRows {
+		err = taskNotFound(id)
+	}
+	return st, pos, completed, err
+}
+
+// closeGap shifts up the tasks below pos in a column. Done has no manual order.
+func closeGap(ctx context.Context, tx *sql.Tx, st Status, pos int) error {
+	if st == Done {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE tasks SET position = position - 1 WHERE status = ? AND position > ?", st, pos)
+	return err
+}

@@ -1,0 +1,173 @@
+package kanban
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// KeyPrefix is the prefix of a task key, as in "K-12".
+const KeyPrefix = "K"
+
+// TaskKey returns the display key of a task id, for example "K-12".
+func TaskKey(id int64) string { return KeyPrefix + "-" + strconv.FormatInt(id, 10) }
+
+var taskRefRE = regexp.MustCompile(`(?i)^(?:` + KeyPrefix + `-)?([0-9]+)$`)
+
+// ParseTaskRef accepts "K-12", "k-12" or "12" and returns 12.
+// It returns an *Error with code invalid on failure.
+func ParseTaskRef(ref string) (int64, error) {
+	if m := taskRefRE.FindStringSubmatch(strings.TrimSpace(ref)); m != nil {
+		if id, err := strconv.ParseInt(m[1], 10, 64); err == nil && id > 0 {
+			return id, nil
+		}
+	}
+	return 0, invalid("task", "invalid task reference %q, want a key such as %s or a number", ref, TaskKey(12))
+}
+
+// entity is the shared shape of a project and a label.
+type entity struct {
+	ID    int64
+	Name  string
+	Color string
+	Count int // open tasks for a project, 0 for a label
+}
+
+// entityTable describes a table of named, colored entities.
+type entityTable struct {
+	kind  string // "project" or "label"
+	table string
+	count string // SQL expression for entity.Count, with the row aliased as e
+}
+
+var (
+	projectTable = entityTable{"project", "projects",
+		"(SELECT count(*) FROM tasks t WHERE t.project_id = e.id AND t.status != 'done')"}
+	labelTable = entityTable{"label", "labels", "0"}
+)
+
+var hexColorRE = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+// noneRef is the project ref that means no project.
+const noneRef = "none"
+
+func (et entityTable) selectSQL() string {
+	return "SELECT e.id, e.name, e.color, " + et.count + " FROM " + et.table + " e "
+}
+
+func scanEntity(row interface{ Scan(...any) error }) (entity, error) {
+	var e entity
+	err := row.Scan(&e.ID, &e.Name, &e.Color, &e.Count)
+	return e, err
+}
+
+func (et entityTable) list(ctx context.Context, db *sql.DB) ([]entity, error) {
+	rows, err := db.QueryContext(ctx, et.selectSQL()+"ORDER BY e.name, e.id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []entity{}
+	for rows.Next() {
+		e, err := scanEntity(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (et entityTable) get(ctx context.Context, tx *sql.Tx, where string, arg any) (entity, bool, error) {
+	e, err := scanEntity(tx.QueryRowContext(ctx, et.selectSQL()+where, arg))
+	if err == sql.ErrNoRows {
+		return e, false, nil
+	}
+	return e, err == nil, err
+}
+
+// byName looks up an entity by name, ignoring case.
+func (et entityTable) byName(ctx context.Context, tx *sql.Tx, name string) (entity, bool, error) {
+	return et.get(ctx, tx, "WHERE e.name = ?", strings.TrimSpace(name))
+}
+
+// find resolves a reference. An all-digit ref that is an existing id wins over a name.
+func (et entityTable) find(ctx context.Context, tx *sql.Tx, ref string) (entity, error) {
+	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
+		if e, ok, err := et.get(ctx, tx, "WHERE e.id = ?", id); ok || err != nil {
+			return e, err
+		}
+	}
+	e, ok, err := et.byName(ctx, tx, ref)
+	if !ok && err == nil {
+		err = notFound("%s %q not found", et.kind, ref)
+	}
+	return e, err
+}
+
+// save creates an entity when id is 0 and updates it otherwise. An empty name or color keeps the old value.
+func (et entityTable) save(ctx context.Context, tx *sql.Tx, now string, id int64, name, color string) (entity, error) {
+	name = strings.TrimSpace(name)
+	if digitsRE.MatchString(name) || strings.EqualFold(name, noneRef) {
+		return entity{}, invalid("name", "%s name %q is not allowed, because it reads as an id or as %q", et.kind, name, noneRef)
+	}
+	var old entity
+	if id != 0 {
+		var ok bool
+		var err error
+		if old, ok, err = et.get(ctx, tx, "WHERE e.id = ?", id); err != nil {
+			return old, err
+		} else if !ok {
+			return old, notFound("%s %d not found", et.kind, id)
+		}
+		name, color = cmp.Or(name, old.Name), cmp.Or(color, old.Color)
+	}
+	if name == "" {
+		return old, invalid("name", "%s name is empty", et.kind)
+	}
+	if color == "" {
+		var n int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+et.table).Scan(&n); err != nil {
+			return old, err
+		}
+		color = Palette[n%len(Palette)]
+	}
+	if !hexColorRE.MatchString(color) {
+		return old, invalid("color", "invalid color %q, want #rrggbb", color)
+	}
+	if dup, ok, err := et.byName(ctx, tx, name); err != nil {
+		return old, err
+	} else if ok && dup.ID != id {
+		return old, conflict("a %s named %q already exists", et.kind, dup.Name)
+	}
+	if id == 0 {
+		res, err := tx.ExecContext(ctx, "INSERT INTO "+et.table+" (name, color, created_at) VALUES (?, ?, ?)",
+			name, color, now)
+		if err != nil {
+			return old, err
+		}
+		if id, err = res.LastInsertId(); err != nil {
+			return old, err
+		}
+	} else if _, err := tx.ExecContext(ctx, "UPDATE "+et.table+" SET name = ?, color = ? WHERE id = ?", name, color, id); err != nil {
+		return old, err
+	}
+	e, _, err := et.get(ctx, tx, "WHERE e.id = ?", id)
+	return e, err
+}
+
+func (et entityTable) delete(ctx context.Context, tx *sql.Tx, id int64) error {
+	res, err := tx.ExecContext(ctx, "DELETE FROM "+et.table+" WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return notFound("%s %d not found", et.kind, id)
+	}
+	return nil
+}

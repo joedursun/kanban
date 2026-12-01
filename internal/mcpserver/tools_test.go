@@ -1,0 +1,319 @@
+package mcpserver_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/joedursun/kanban/internal/kanban"
+	"github.com/joedursun/kanban/internal/mcpserver"
+)
+
+var toolNames = []string{
+	"check_items", "create_task", "delete_checklist", "delete_task", "get_task", "list_projects_and_labels",
+	"list_tasks", "move_task", "save_checklist", "save_label", "save_project", "update_task",
+}
+
+var readOnlyTools = []string{"list_tasks", "get_task", "list_projects_and_labels"}
+
+const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it."
+
+func listTools(t *testing.T, cs *mcp.ClientSession) map[string]*mcp.Tool {
+	t.Helper()
+	res, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	out := map[string]*mcp.Tool{}
+	for _, tool := range res.Tools {
+		out[tool.Name] = tool
+	}
+	return out
+}
+
+func TestServerInfo(t *testing.T) {
+	if mcpserver.Instructions != designInstructions {
+		t.Fatalf("Instructions = %q, want the text from the design", mcpserver.Instructions)
+	}
+	_, cs := newSession(t)
+	init := cs.InitializeResult()
+	if init.Instructions != designInstructions {
+		t.Fatalf("initialize instructions = %q", init.Instructions)
+	}
+	if init.ServerInfo == nil || init.ServerInfo.Name != "kanban" || init.ServerInfo.Version != testVersion {
+		t.Fatalf("server info = %+v, want kanban %s", init.ServerInfo, testVersion)
+	}
+}
+
+func TestListToolsAndAnnotations(t *testing.T) {
+	_, cs := newSession(t)
+	tools := listTools(t, cs)
+
+	names := slices.Sorted(func(yield func(string) bool) {
+		for name := range tools {
+			if !yield(name) {
+				return
+			}
+		}
+	})
+	if !slices.Equal(names, toolNames) {
+		t.Fatalf("tools = %v, want %v", names, toolNames)
+	}
+
+	for _, name := range toolNames {
+		t.Run(name, func(t *testing.T) {
+			tool := tools[name]
+			if strings.TrimSpace(tool.Description) == "" {
+				t.Fatal("description is empty")
+			}
+			schema, ok := tool.InputSchema.(map[string]any)
+			if !ok || schema["type"] != "object" {
+				t.Fatalf("input schema = %#v, want an object schema", tool.InputSchema)
+			}
+			a := tool.Annotations
+			if a == nil {
+				t.Fatal("annotations are missing")
+			}
+			if want := slices.Contains(readOnlyTools, name); a.ReadOnlyHint != want {
+				t.Fatalf("ReadOnlyHint = %v, want %v", a.ReadOnlyHint, want)
+			}
+			if a.OpenWorldHint == nil || *a.OpenWorldHint {
+				t.Fatalf("OpenWorldHint = %v, want false", a.OpenWorldHint)
+			}
+			if (name == "delete_task" || name == "delete_checklist") && a.DestructiveHint != nil && !*a.DestructiveHint {
+				t.Fatal("DestructiveHint = false, want the default")
+			}
+		})
+	}
+
+	for _, name := range []string{"create_task", "move_task"} {
+		if !strings.Contains(tools[name].Description, validStatuses) {
+			t.Fatalf("%s description does not list the valid statuses", name)
+		}
+	}
+	if !strings.Contains(tools["check_items"].Description, "blocked") {
+		t.Fatal("check_items description does not state the blocked rule")
+	}
+}
+
+// requiredInputs lists the required input properties of each tool. All other properties are optional.
+var requiredInputs = map[string][]string{
+	"list_tasks":               nil,
+	"get_task":                 {"task"},
+	"create_task":              {"title"},
+	"update_task":              {"task"},
+	"move_task":                {"task"},
+	"delete_task":              {"task"},
+	"save_checklist":           nil,
+	"delete_checklist":         {"checklist_id"},
+	"check_items":              {"item_ids"},
+	"list_projects_and_labels": nil,
+	"save_project":             nil,
+	"save_label":               nil,
+}
+
+func TestRequiredInputs(t *testing.T) {
+	_, cs := newSession(t)
+	tools := listTools(t, cs)
+	for name, want := range requiredInputs {
+		t.Run(name, func(t *testing.T) {
+			tool, ok := tools[name]
+			if !ok {
+				t.Fatal("tool is missing")
+			}
+			schema, _ := tool.InputSchema.(map[string]any)
+			var got []string
+			if req, ok := schema["required"].([]any); ok {
+				for _, r := range req {
+					got = append(got, r.(string))
+				}
+			}
+			slices.Sort(got)
+			want = slices.Sorted(slices.Values(want))
+			if !slices.Equal(got, want) {
+				t.Fatalf("required = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestToolOutputs(t *testing.T) {
+	_, cs := newSession(t)
+
+	proj := structured[kanban.Project](t, callOK(t, cs, "save_project", map[string]any{"name": "Kanban"}))
+	if proj.ID == 0 || proj.Name != "Kanban" || !slices.Contains(kanban.Palette, proj.Color) {
+		t.Fatalf("save_project = %+v", proj)
+	}
+	proj = structured[kanban.Project](t, callOK(t, cs, "save_project", map[string]any{"id": proj.ID, "name": "Board", "color": "#000000"}))
+	if proj.Name != "Board" || proj.Color != "#000000" {
+		t.Fatalf("save_project update = %+v", proj)
+	}
+	label := structured[kanban.Label](t, callOK(t, cs, "save_label", map[string]any{"name": "backend"}))
+	if label.ID == 0 || label.Name != "backend" {
+		t.Fatalf("save_label = %+v", label)
+	}
+
+	task := callTask(t, cs, "create_task", map[string]any{"title": "First", "project": "Board", "labels": []string{"backend"}})
+	if task.Key != "K-1" || task.Project == nil || task.Project.Name != "Board" || task.Checklists == nil {
+		t.Fatalf("create_task = %+v", task)
+	}
+	callTask(t, cs, "create_task", map[string]any{"title": "Second"})
+
+	task = callTask(t, cs, "update_task", map[string]any{"task": "K-1", "title": "Renamed"})
+	if task.Title != "Renamed" {
+		t.Fatalf("update_task = %+v", task)
+	}
+	task = callTask(t, cs, "move_task", map[string]any{"task": "1", "status": "in_progress"})
+	if task.Status != kanban.InProgress {
+		t.Fatalf("move_task = %+v", task)
+	}
+	task = callTask(t, cs, "save_checklist", map[string]any{"task": "K-1", "title": "c", "items": []any{map[string]any{"text": "a"}}})
+	if len(task.Checklists) != 1 {
+		t.Fatalf("save_checklist create = %+v", task.Checklists)
+	}
+	cl := task.Checklists[0]
+	task = callTask(t, cs, "save_checklist", map[string]any{"checklist_id": cl.ID, "items": []any{
+		map[string]any{"id": cl.Items[0].ID, "text": "a"}, map[string]any{"text": "b"},
+	}})
+	if len(task.Checklists[0].Items) != 2 {
+		t.Fatalf("save_checklist edit = %+v", task.Checklists)
+	}
+	task = callTask(t, cs, "check_items", map[string]any{"item_ids": []int64{cl.Items[0].ID}})
+	if !task.Checklists[0].Items[0].Done {
+		t.Fatalf("check_items = %+v", task.Checklists)
+	}
+	task = callTask(t, cs, "get_task", map[string]any{"task": "k-1"})
+	if task.ID != 1 || len(task.Checklists) != 1 {
+		t.Fatalf("get_task = %+v", task)
+	}
+	task = callTask(t, cs, "delete_checklist", map[string]any{"checklist_id": cl.ID})
+	if task.Checklists == nil || len(task.Checklists) != 0 {
+		t.Fatalf("delete_checklist = %+v", task.Checklists)
+	}
+
+	list := structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{}))
+	if len(list.Tasks) != 2 {
+		t.Fatalf("list_tasks = %+v", list)
+	}
+	for _, task := range list.Tasks {
+		if task.Checklists != nil {
+			t.Fatalf("list_tasks task %s has checklists", task.Key)
+		}
+	}
+
+	cat := structured[mcpserver.Catalog](t, callOK(t, cs, "list_projects_and_labels", map[string]any{}))
+	if len(cat.Projects) != 1 || cat.Projects[0].OpenTasks != 1 || len(cat.Labels) != 1 || !slices.Equal(cat.Statuses, kanban.StatusList()) {
+		t.Fatalf("list_projects_and_labels = %+v", cat)
+	}
+
+	del := structured[mcpserver.Deleted](t, callOK(t, cs, "delete_task", map[string]any{"task": "2"}))
+	if del.Deleted != "K-2" {
+		t.Fatalf("delete_task = %+v, want K-2", del)
+	}
+}
+
+func TestToolInputSemantics(t *testing.T) {
+	_, cs := newSession(t)
+	callOK(t, cs, "save_project", map[string]any{"name": "Kanban"})
+	task := callTask(t, cs, "create_task", map[string]any{
+		"title": "x", "description": "keep", "project": "Kanban", "labels": []string{"a", "b"}, "links": []string{"PRO-1"},
+		"checklists": []any{map[string]any{"title": "c", "ordered": true, "items": []string{"one", "two"}}},
+	})
+	cl := task.Checklists[0]
+	if !cl.Ordered || len(cl.Items) != 2 || cl.Items[0].Text != "one" || !cl.Items[1].Blocked {
+		t.Fatalf("create_task checklist = %+v", cl)
+	}
+
+	// Omitted fields do not change. An empty project clears it. Empty lists clear labels and links.
+	task = callTask(t, cs, "update_task", map[string]any{"task": "K-1", "title": "y"})
+	if task.Description != "keep" || task.Project == nil || len(task.Labels) != 2 || len(task.Links) != 1 {
+		t.Fatalf("update_task changed omitted fields: %+v", task)
+	}
+	task = callTask(t, cs, "update_task", map[string]any{"task": "K-1", "project": "", "labels": []string{}, "links": []string{}})
+	if task.Project != nil || len(task.Labels) != 0 || len(task.Links) != 0 || task.Description != "keep" {
+		t.Fatalf("update_task clear = %+v", task)
+	}
+
+	// check_items: done defaults to true, and done false unchecks.
+	task = callTask(t, cs, "check_items", map[string]any{"item_ids": []int64{cl.Items[0].ID}})
+	if !task.Checklists[0].Items[0].Done {
+		t.Fatal("check_items with no done did not mark the item done")
+	}
+	task = callTask(t, cs, "check_items", map[string]any{"item_ids": []int64{cl.Items[0].ID}, "done": false})
+	if task.Checklists[0].Items[0].Done {
+		t.Fatal("check_items with done false did not uncheck the item")
+	}
+
+	// move_task: before and after are task keys, and no status keeps the status.
+	callTask(t, cs, "create_task", map[string]any{"title": "second"})
+	callTask(t, cs, "create_task", map[string]any{"title": "third"})
+	task = callTask(t, cs, "move_task", map[string]any{"task": "K-3", "before": "K-1"})
+	if task.Status != kanban.Todo || task.Position != 0 {
+		t.Fatalf("move_task before = %+v", task)
+	}
+	task = callTask(t, cs, "move_task", map[string]any{"task": "3", "after": "k-2"})
+	if task.Position != 2 {
+		t.Fatalf("move_task after: position = %d, want 2", task.Position)
+	}
+
+	list := structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{"status": []string{"todo"}, "query": "second"}))
+	if len(list.Tasks) != 1 || list.Tasks[0].Key != "K-2" {
+		t.Fatalf("list_tasks = %+v", list.Tasks)
+	}
+}
+
+// save_checklist on an existing checklist keeps the fields that the call leaves out.
+func TestSaveChecklistEditKeepsOmittedFields(t *testing.T) {
+	_, cs := newSession(t)
+	task := callTask(t, cs, "create_task", map[string]any{"title": "x",
+		"checklists": []any{map[string]any{"title": "steps", "ordered": true, "items": []string{"one", "two"}}}})
+	cl := task.Checklists[0]
+
+	task = callTask(t, cs, "save_checklist", map[string]any{"checklist_id": cl.ID, "items": []any{
+		map[string]any{"id": cl.Items[0].ID, "text": "one"}, map[string]any{"id": cl.Items[1].ID, "text": "two"}, map[string]any{"text": "three"},
+	}})
+	got := task.Checklists[0]
+	if got.Title != "steps" || !got.Ordered || len(got.Items) != 3 {
+		t.Fatalf("save_checklist with items only = %+v, want title and ordered kept", got)
+	}
+	for _, args := range []map[string]any{
+		{"checklist_id": cl.ID, "title": "renamed"},
+		{"checklist_id": cl.ID, "title": "renamed", "items": nil},
+	} {
+		got = callTask(t, cs, "save_checklist", args).Checklists[0]
+		if got.Title != "renamed" || !got.Ordered || len(got.Items) != 3 {
+			t.Fatalf("save_checklist(%v) = %+v, want items and ordered kept", args, got)
+		}
+	}
+	got = callTask(t, cs, "save_checklist", map[string]any{"checklist_id": cl.ID, "items": []any{}}).Checklists[0]
+	if len(got.Items) != 0 || !got.Ordered {
+		t.Fatalf("save_checklist with empty items = %+v, want no items", got)
+	}
+
+	if desc := listTools(t, cs)["save_checklist"].Description; !strings.Contains(desc, "you omit keeps its stored value") {
+		t.Fatalf("save_checklist description does not say what an omission keeps: %q", desc)
+	}
+
+	// On create, items are optional.
+	task = callTask(t, cs, "save_checklist", map[string]any{"task": "K-1"})
+	if len(task.Checklists) != 2 || task.Checklists[1].Ordered || len(task.Checklists[1].Items) != 0 {
+		t.Fatalf("save_checklist create with no fields = %+v", task.Checklists)
+	}
+}
+
+// save_project and save_label take an id with no name.
+func TestSaveEntityWithoutName(t *testing.T) {
+	_, cs := newSession(t)
+	for _, tool := range []string{"save_project", "save_label"} {
+		e := structured[map[string]any](t, callOK(t, cs, tool, map[string]any{"name": "Kanban"}))
+		got := structured[map[string]any](t, callOK(t, cs, tool, map[string]any{"id": e["id"], "color": "#000000"}))
+		if got["name"] != "Kanban" || got["color"] != "#000000" {
+			t.Fatalf("%s recolor = %v, want name kept", tool, got)
+		}
+		if msg := callErr(t, cs, tool, map[string]any{"color": "#000000"}); !strings.Contains(msg, "name is empty") {
+			t.Fatalf("%s with no id and no name: %q", tool, msg)
+		}
+	}
+}

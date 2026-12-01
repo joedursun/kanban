@@ -1,0 +1,88 @@
+// REST calls and the SSE stream. Each call returns the decoded JSON body.
+
+let onError = () => {};
+
+// onApiError sets the function that shows a failed call to the user.
+export function onApiError(fn) {
+  onError = fn;
+}
+
+async function request(method, path, body) {
+  const opts = { method, headers: {} };
+  if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch('/api' + path, opts);
+  } catch (err) {
+    onError('Cannot reach the server');
+    throw err;
+  }
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = data.error?.message || `${method} ${path} failed with ${res.status}`;
+    onError(msg);
+    const err = new Error(msg);
+    err.code = data.error?.code;
+    throw err;
+  }
+  return data;
+}
+
+// query builds "?a=1&b=2" from an object. Array values repeat the key. Empty values are left out.
+function query(params) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    for (const x of [].concat(v ?? [])) if (x !== '') q.append(k, x);
+  }
+  const s = q.toString();
+  return s ? '?' + s : '';
+}
+
+// entity returns save and remove calls for /api/projects or /api/labels.
+function entity(path) {
+  return {
+    save: (id, body) => (id ? request('PATCH', `${path}/${id}`, body) : request('POST', path, body)),
+    remove: (id) => request('DELETE', `${path}/${id}`),
+  };
+}
+
+export const api = {
+  meta: () => request('GET', '/meta'),
+  tasks: (filter) => request('GET', '/tasks' + query(filter)),
+  task: (key) => request('GET', `/tasks/${key}`),
+  createTask: (body) => request('POST', '/tasks', body),
+  updateTask: (key, body) => request('PATCH', `/tasks/${key}`, body),
+  moveTask: (key, body) => request('POST', `/tasks/${key}/move`, body),
+  deleteTask: (key) => request('DELETE', `/tasks/${key}`),
+  createChecklist: (key, body) => request('POST', `/tasks/${key}/checklists`, body),
+  saveChecklist: (id, body) => request('PUT', `/checklists/${id}`, body),
+  deleteChecklist: (id) => request('DELETE', `/checklists/${id}`),
+  setItemsDone: (ids, done) => request('POST', '/checklist-items/done', { item_ids: ids, done }),
+  projects: () => request('GET', '/projects'),
+  labels: () => request('GET', '/labels'),
+  project: entity('/projects'),
+  label: entity('/labels'),
+};
+
+// listen calls onChange after each server change and after each (re)connect.
+// EventSource retries by itself. A stream that the browser closed is opened again.
+// A hidden page closes its stream, so a page in the back/forward cache does not
+// hold one of the browser's few connections to the server.
+export function listen(onChange) {
+  let es;
+  const open = () => {
+    es = new EventSource('/api/events');
+    es.addEventListener('open', onChange);
+    es.addEventListener('change', onChange);
+    es.addEventListener('error', () => {
+      if (es.readyState === EventSource.CLOSED) setTimeout(open, 2000);
+    });
+  };
+  window.addEventListener('pagehide', () => es.close());
+  window.addEventListener('pageshow', (e) => e.persisted && open());
+  open();
+}
