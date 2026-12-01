@@ -153,7 +153,7 @@ a.chip:hover { background: var(--hover); text-decoration: none; }
 }
 .panel-title { font-size: 18px; font-weight: 600; }
 input.panel-title { font-size: 18px; font-weight: 600; }
-.description { white-space: normal; color: #c9cbd0; }
+.description, .comment-body { white-space: normal; color: #c9cbd0; }
 .fields { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .field { display: flex; gap: 12px; align-items: flex-start; }
 .field-name { flex: 0 0 64px; color: var(--muted); padding-top: 4px; }
@@ -196,7 +196,23 @@ input.panel-title { font-size: 18px; font-weight: 600; }
 .num { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 16px; text-align: right; }
 .grip { color: var(--faint); cursor: grab; display: inline-flex; padding: 2px 0; }
 .item-x { visibility: hidden; }
-.item:hover .item-x, .item:focus-within .item-x { visibility: visible; }
+.item:hover .item-x, .item:focus-within .item-x, .comment:hover .item-x, .comment:focus-within .item-x { visibility: visible; }
+
+/* Comments */
+.comments { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.comments .checklist-head { margin-bottom: 0; }
+.thread {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface);
+}
+.replies { display: flex; flex-direction: column; gap: 6px; margin-left: 4px; padding-left: 10px; border-left: 2px solid var(--border-strong); }
+.comment-head { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.comment-author { font-weight: 600; }
+.reply-btn { align-self: flex-start; height: 22px; padding: 0 6px; font-size: 12px; }
+.composer { display: flex; flex-direction: column; gap: 6px; }
+.composer-actions { display: flex; justify-content: flex-end; }
+.comment-input { display: block; height: auto; padding: 6px 8px; resize: vertical; }
+.pill:disabled { opacity: 0.45; cursor: default; background: transparent; }
 
 /* Manage dialog */
 .overlay { position: fixed; z-index: 40; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh; }

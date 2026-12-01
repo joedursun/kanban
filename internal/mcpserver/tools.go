@@ -79,6 +79,12 @@ type saveChecklistIn struct {
 	Items       *[]kanban.ItemInput `json:"items,omitempty" jsonschema:"the complete item list in order; an item with no id is new; omit on edit to keep the items, or give [] to remove them all"`
 }
 
+type addCommentIn struct {
+	Task    string `json:"task" jsonschema:"task key such as K-12, or the number 12"`
+	Body    string `json:"body" jsonschema:"comment text"`
+	ReplyTo int64  `json:"reply_to,omitempty" jsonschema:"id of a comment from get_task; omit to start a new thread"`
+}
+
 type checklistRefIn struct {
 	ChecklistID int64 `json:"checklist_id"`
 }
@@ -137,7 +143,7 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		})
 
 	addTool(srv, "get_task", true,
-		"Read one task with its description, links, and all checklists. Each checklist has `ordered` and `next_item_id`. Each item has `id`, `done`, and `blocked`. Call this before you edit a task or its checklists.",
+		"Read one task with its description, links, all checklists, and comments. `comments` is a list of threads, oldest first. Each thread has `replies`, and each comment has `author` (`user` or `agent`). Each checklist has `ordered` and `next_item_id`. Each item has `id`, `done`, and `blocked`. Call this before you edit a task or its checklists.",
 		func(ctx context.Context, in taskRefIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) { return svc.GetTask(ctx, id) })
 		})
@@ -183,7 +189,7 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		})
 
 	addTool(srv, "delete_task", false,
-		"Permanently delete a task with its checklists and links. This cannot be undone. Move the task to `done` if the work is complete.",
+		"Permanently delete a task with its checklists, links, and comments. This cannot be undone. Move the task to `done` if the work is complete.",
 		func(ctx context.Context, in taskRefIn) (Deleted, error) {
 			id, err := kanban.ParseTaskRef(in.Task)
 			if err == nil {
@@ -216,6 +222,14 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		"Mark checklist items done, or not done when `done` is false. `done` defaults to true. Item ids come from get_task. In an ordered checklist, an item is blocked until every item above it is done, and a call that marks a blocked item fails with a message that names the blocking item. To complete several items of an ordered checklist in one call, list the ids from the top down. If one item fails, no item changes.",
 		func(ctx context.Context, in checkItemsIn) (kanban.Task, error) {
 			return svc.SetItemsDone(ctx, in.ItemIDs, in.Done == nil || *in.Done)
+		})
+
+	addTool(srv, "add_comment", false,
+		"Add a comment to a task as the agent. To reply, give `reply_to` with the id of a comment from get_task. A reply to a reply joins the same thread. Use comments for notes to the user, such as progress, questions, or the reason for a change. You cannot edit or delete comments.",
+		func(ctx context.Context, in addCommentIn) (kanban.Task, error) {
+			return taskRef(in.Task, func(id int64) (kanban.Task, error) {
+				return svc.AddComment(ctx, id, kanban.CommentInput{Body: in.Body, ParentID: in.ReplyTo, Author: kanban.AuthorAgent})
+			})
 		})
 
 	addTool(srv, "list_projects_and_labels", true,

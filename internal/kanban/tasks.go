@@ -228,6 +228,20 @@ func (s *Service) touch(ctx context.Context, tx *sql.Tx, id int64) error {
 	return nil
 }
 
+// touchOwner reads the task id of row id in table, and sets the task's updated_at.
+// what names the row in the not_found error.
+func (s *Service) touchOwner(ctx context.Context, tx *sql.Tx, table, what string, id int64) (int64, error) {
+	var taskID int64
+	err := tx.QueryRowContext(ctx, "SELECT task_id FROM "+table+" WHERE id = ?", id).Scan(&taskID)
+	if err == sql.ErrNoRows {
+		return 0, notFound("%s %d not found", what, id)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return taskID, s.touch(ctx, tx, taskID)
+}
+
 func taskNotFound(id int64) error { return notFound("task %s not found", TaskKey(id)) }
 
 func checkTitle(title string) (string, error) {
@@ -250,7 +264,7 @@ func resolveProject(ctx context.Context, tx *sql.Tx, ref string) (any, error) {
 	return p.ID, nil
 }
 
-// loadTask returns one task with its checklists.
+// loadTask returns one task with its checklists and comments.
 func loadTask(ctx context.Context, tx *sql.Tx, id int64) (Task, error) {
 	tasks, err := queryTasks(ctx, tx, " WHERE t.id = ?", id)
 	if err != nil {
@@ -260,11 +274,14 @@ func loadTask(ctx context.Context, tx *sql.Tx, id int64) (Task, error) {
 		return Task{}, taskNotFound(id)
 	}
 	task := tasks[0]
-	task.Checklists, err = loadChecklists(ctx, tx, id)
+	if task.Checklists, err = loadChecklists(ctx, tx, id); err != nil {
+		return Task{}, err
+	}
+	task.Comments, err = loadComments(ctx, tx, id)
 	return task, err
 }
 
-// queryTasks runs taskSelect with a suffix and fills labels, links, and checklist progress.
+// queryTasks runs taskSelect with a suffix and fills labels, links, checklist progress, and comment counts.
 func queryTasks(ctx context.Context, tx *sql.Tx, suffix string, args ...any) ([]Task, error) {
 	rows, err := tx.QueryContext(ctx, taskSelect+suffix, args...)
 	if err != nil {
@@ -348,6 +365,19 @@ JOIN checklist_items i ON i.checklist_id = c.id WHERE c.task_id`+in+" GROUP BY c
 				return err
 			}
 			tasks[index[tid]].ChecklistProgress = p
+			return nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	err = eachRow(ctx, tx, "SELECT task_id, count(*) FROM comments WHERE task_id"+in+" GROUP BY task_id", ids,
+		func(rows *sql.Rows) error {
+			var tid int64
+			var n int
+			if err := rows.Scan(&tid, &n); err != nil {
+				return err
+			}
+			tasks[index[tid]].CommentCount = n
 			return nil
 		})
 	return tasks, err

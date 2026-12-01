@@ -19,7 +19,7 @@ func (s *Service) CreateChecklist(ctx context.Context, taskID int64, in Checklis
 // A nil field keeps the stored value.
 func (s *Service) SaveChecklist(ctx context.Context, checklistID int64, in ChecklistUpdate) (Task, error) {
 	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
-		taskID, err := s.touchChecklist(ctx, tx, checklistID)
+		taskID, err := s.touchOwner(ctx, tx, "checklists", "checklist", checklistID)
 		if err != nil {
 			return 0, err
 		}
@@ -70,7 +70,7 @@ func replaceItems(ctx context.Context, tx *sql.Tx, checklistID int64, items []It
 
 func (s *Service) DeleteChecklist(ctx context.Context, checklistID int64) (Task, error) {
 	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
-		taskID, err := s.touchChecklist(ctx, tx, checklistID)
+		taskID, err := s.touchOwner(ctx, tx, "checklists", "checklist", checklistID)
 		if err != nil {
 			return 0, err
 		}
@@ -123,19 +123,6 @@ AND position < (SELECT position FROM checklist_items WHERE id = ?) ORDER BY posi
 		}
 		return taskID, s.touch(ctx, tx, taskID)
 	})
-}
-
-// touchChecklist returns the task id of a checklist and sets the task's updated_at.
-func (s *Service) touchChecklist(ctx context.Context, tx *sql.Tx, checklistID int64) (int64, error) {
-	var taskID int64
-	err := tx.QueryRowContext(ctx, "SELECT task_id FROM checklists WHERE id = ?", checklistID).Scan(&taskID)
-	if err == sql.ErrNoRows {
-		return 0, notFound("checklist %d not found", checklistID)
-	}
-	if err != nil {
-		return 0, err
-	}
-	return taskID, s.touch(ctx, tx, taskID)
 }
 
 func (s *Service) insertChecklist(ctx context.Context, tx *sql.Tx, taskID int64, in ChecklistInput) error {

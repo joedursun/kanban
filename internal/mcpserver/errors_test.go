@@ -59,6 +59,12 @@ func TestToolErrors(t *testing.T) {
 			map[string]any{"task": "K-1", "before": "nope"}, ""},
 		{"create_task unknown project", "create_task",
 			map[string]any{"title": "y", "project": "nope"}, ""},
+		{"add_comment empty body", "add_comment",
+			map[string]any{"task": "K-1", "body": "  "}, ""},
+		{"add_comment unknown task", "add_comment",
+			map[string]any{"task": "K-999", "body": "x"}, ""},
+		{"add_comment unknown reply_to", "add_comment",
+			map[string]any{"task": "K-1", "body": "x", "reply_to": 999}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

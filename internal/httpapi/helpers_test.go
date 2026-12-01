@@ -160,15 +160,15 @@ func wantKeys(t *testing.T, m map[string]any, keys ...string) {
 
 var taskKeys = []string{
 	"id", "key", "title", "description", "status", "position", "project", "labels", "links",
-	"checklist_progress", "created_at", "updated_at", "completed_at",
+	"checklist_progress", "comment_count", "created_at", "updated_at", "completed_at",
 }
 
-// wantTask checks that data is a task. detail says whether checklists must be present.
+// wantTask checks that data is a task. detail says whether checklists and comments must be present.
 func wantTask(t *testing.T, data []byte, detail bool) kanban.Task {
 	t.Helper()
 	keys := taskKeys
 	if detail {
-		keys = append(append([]string{}, taskKeys...), "checklists")
+		keys = append(append([]string{}, taskKeys...), "checklists", "comments")
 	}
 	wantKeys(t, object(t, data), keys...)
 	return decodeStrict[kanban.Task](t, data)

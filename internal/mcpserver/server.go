@@ -11,9 +11,9 @@ import (
 )
 
 // Instructions is the server instructions text that clients show to the model.
-const Instructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it."
+const Instructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment."
 
-// New returns an MCP server with the twelve kanban tools.
+// New returns an MCP server with the thirteen kanban tools.
 func New(svc *kanban.Service, version string) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "kanban", Version: version}, &mcp.ServerOptions{Instructions: Instructions})
 	addTools(srv, svc)

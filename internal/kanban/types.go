@@ -141,10 +141,40 @@ type Task struct {
 	Labels            []Label     `json:"labels"` // never nil, sorted by name
 	Links             []Link      `json:"links"`  // never nil, stored order
 	ChecklistProgress Progress    `json:"checklist_progress"`
+	CommentCount      int         `json:"comment_count"` // comments plus replies
 	CreatedAt         time.Time   `json:"created_at"`
 	UpdatedAt         time.Time   `json:"updated_at"`
 	CompletedAt       *time.Time  `json:"completed_at"`
 	Checklists        []Checklist `json:"checklists,omitzero"` // nil in ListTasks, non-nil elsewhere
+	Comments          []Thread    `json:"comments,omitzero"`   // nil in ListTasks, non-nil elsewhere
+}
+
+// Author is the actor that wrote a comment. The front door sets it.
+type Author string
+
+const (
+	AuthorUser  Author = "user"
+	AuthorAgent Author = "agent"
+)
+
+type Comment struct {
+	ID        int64      `json:"id"`
+	Author    Author     `json:"author"`
+	Body      string     `json:"body"`
+	CreatedAt time.Time  `json:"created_at"`
+	EditedAt  *time.Time `json:"edited_at"`
+}
+
+// Thread is a top-level comment with its replies. It is not recursive, so the MCP schema has no cycle.
+type Thread struct {
+	Comment
+	Replies []Comment `json:"replies"` // never nil, oldest first
+}
+
+type CommentInput struct {
+	Body     string `json:"body"`
+	ParentID int64  `json:"parent_id,omitempty"`
+	Author   Author `json:"-"` // "" means user
 }
 
 type TaskFilter struct {

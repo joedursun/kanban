@@ -164,7 +164,7 @@ async function act(fn) {
 // putTask stores a task returned by the API in the list and in the panel.
 function putTask(task) {
   setState((s) => ({
-    tasks: s.tasks.map((t) => (t.id === task.id ? { ...task, checklists: undefined } : t)),
+    tasks: s.tasks.map((t) => (t.id === task.id ? { ...task, checklists: undefined, comments: undefined } : t)),
     openTask: s.openTask?.id === task.id ? task : s.openTask,
   }));
   return task;
@@ -248,6 +248,12 @@ export function setItemDone(item, done) {
   }));
   return act(async () => putTask(await api.setItemsDone([item.id], done)));
 }
+
+// Comments. Each call returns the full task. The server sets the author.
+
+export const addComment = (task, body, parentId) => act(async () => putTask(await api.addComment(task.key, { body, parent_id: parentId })));
+export const editComment = (c, body) => act(async () => putTask(await api.editComment(c.id, { body })));
+export const deleteComment = (c) => act(async () => putTask(await api.deleteComment(c.id)));
 
 // Projects and labels. kind is "project" or "label".
 

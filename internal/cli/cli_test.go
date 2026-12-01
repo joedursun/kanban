@@ -119,6 +119,49 @@ func TestTaskCommands(t *testing.T) {
 	c.ok("task", "show", "K-2")
 }
 
+// indentOf returns the leading spaces and tabs of the first line that contains s.
+func indentOf(t *testing.T, out, s string) int {
+	t.Helper()
+	for line := range strings.Lines(out) {
+		if strings.Contains(line, s) {
+			return len(line) - len(strings.TrimLeft(line, " \t"))
+		}
+	}
+	t.Fatalf("output has no line with %q:\n%s", s, out)
+	return 0
+}
+
+// task show prints the comment threads. The CLI has no comment commands, so the test adds them through the service.
+func TestTaskShowComments(t *testing.T) {
+	c := newCLI(t)
+	c.ok("task", "add", "x")
+	svc, err := kanban.Open(c.db)
+	if err != nil {
+		t.Fatalf("kanban.Open: %v", err)
+	}
+	task, err := svc.AddComment(t.Context(), 1, kanban.CommentInput{Body: "top note"})
+	if err == nil {
+		_, err = svc.AddComment(t.Context(), 1, kanban.CommentInput{Body: "reply note", ParentID: task.Comments[0].ID, Author: kanban.AuthorAgent})
+	}
+	svc.Close()
+	if err != nil {
+		t.Fatalf("AddComment: %v", err)
+	}
+
+	shown := runJSON[kanban.Task](c, "task", "show", "K-1")
+	if len(shown.Comments) != 1 || len(shown.Comments[0].Replies) != 1 || shown.CommentCount != 2 {
+		t.Fatalf("task show comments, count = %+v, %d", shown.Comments, shown.CommentCount)
+	}
+	if shown.Comments[0].Body != "top note" || shown.Comments[0].Replies[0].Author != kanban.AuthorAgent {
+		t.Fatalf("task show comments = %+v", shown.Comments)
+	}
+
+	out := c.ok("task", "show", "K-1")
+	if top, reply := indentOf(t, out, "top note"), indentOf(t, out, "reply note"); reply <= top {
+		t.Fatalf("reply indent = %d, want more than the comment indent %d:\n%s", reply, top, out)
+	}
+}
+
 func TestProjectAndLabelCommands(t *testing.T) {
 	c := newCLI(t)
 	c.ok("project", "add", "Kanban")

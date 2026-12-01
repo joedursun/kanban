@@ -45,6 +45,7 @@ function Card({ task }) {
       ${task.labels.map((l) => html`<${LabelChip} key=${l.id} label=${l} />`)}
       ${task.project && html`<${ProjectChip} project=${task.project} />`}
       ${p.total > 0 && html`<${Chip} icon="checklist">${p.done}/${p.total}<//>`}
+      ${task.comment_count > 0 && html`<${Chip} icon="comment" title="Comments">${task.comment_count}<//>`}
       ${task.links.map((l, i) => html`<${LinkChip} key=${i} link=${l} />`)}
     </div>
     <div class="created">Created ${shortDate(task.created_at)}</div>

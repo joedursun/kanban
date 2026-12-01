@@ -8,6 +8,7 @@ import { Editable, inTextField } from './Editable.js';
 import { LabelChip, LinkChip } from './Board.js';
 import { LabelMenu } from './TopBar.js';
 import { Checklist } from './Checklist.js';
+import { Comments } from './Comments.js';
 
 // linkRef is the string that the API parses back into the same link.
 const linkRef = (l) => l.url || l.label;
@@ -100,6 +101,9 @@ export function TaskPanel() {
     ${task.checklists.map((cl) => html`<${Checklist} key=${cl.id} checklist=${cl} />`)}
     <div class="panel-actions">
       <button class="pill" onClick=${() => addChecklist(task)}><${Icon} name="checklist" /> Add checklist</button>
+    </div>
+    <${Comments} key=${task.id} task=${task} />
+    <div class="panel-actions">
       <span class="spacer" />
       <button class="pill danger" onClick=${remove}><${Icon} name="trash" /> Delete task</button>
     </div>

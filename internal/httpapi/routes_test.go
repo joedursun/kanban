@@ -70,6 +70,30 @@ func wantTaskList(t *testing.T, data []byte) []kanban.Task {
 	return out
 }
 
+// commentKeys are the keys of a reply. A thread also has "replies".
+var commentKeys = []string{"id", "author", "body", "created_at", "edited_at"}
+
+// wantCommentKeys checks the keys of every thread and reply in a task body.
+func wantCommentKeys(t *testing.T, data []byte) {
+	t.Helper()
+	threads, ok := object(t, data)["comments"].([]any)
+	if !ok {
+		t.Fatalf("comments is not an array: %s", data)
+	}
+	for _, v := range threads {
+		th, _ := v.(map[string]any)
+		wantKeys(t, th, append(append([]string{}, commentKeys...), "replies")...)
+		replies, ok := th["replies"].([]any)
+		if !ok {
+			t.Fatalf("thread %v has no replies array", th)
+		}
+		for _, r := range replies {
+			reply, _ := r.(map[string]any)
+			wantKeys(t, reply, commentKeys...)
+		}
+	}
+}
+
 func TestRoutes(t *testing.T) {
 	f := newFixture(t)
 	tid := f.task.ID
@@ -222,6 +246,41 @@ func TestRoutes(t *testing.T) {
 		{"delete checklist", "DELETE", fmt.Sprintf("/api/checklists/%d", f.list.ID), nil, 200, func(t *testing.T, r response) {
 			if task := wantTask(t, r.body, true); len(task.Checklists) != 1 {
 				t.Fatalf("checklists = %+v", task.Checklists)
+			}
+		}},
+		// The comments table is new, so the first comment has id 1 and its reply has id 2.
+		{"create comment", "POST", fmt.Sprintf("/api/tasks/%d/comments", tid), map[string]any{"body": "  first note  "}, 201, func(t *testing.T, r response) {
+			task := wantTask(t, r.body, true)
+			wantCommentKeys(t, r.body)
+			if len(task.Comments) != 1 || task.CommentCount != 1 {
+				t.Fatalf("comments, count = %+v, %d", task.Comments, task.CommentCount)
+			}
+			c := task.Comments[0]
+			if c.ID != 1 || c.Body != "first note" || c.Author != kanban.AuthorUser || c.EditedAt != nil || c.Replies == nil {
+				t.Fatalf("comment = %+v", c)
+			}
+		}},
+		{"reply to comment", "POST", fmt.Sprintf("/api/tasks/K-%d/comments", tid), map[string]any{"body": "a reply", "parent_id": 1}, 201, func(t *testing.T, r response) {
+			task := wantTask(t, r.body, true)
+			wantCommentKeys(t, r.body)
+			if len(task.Comments) != 1 || len(task.Comments[0].Replies) != 1 || task.CommentCount != 2 {
+				t.Fatalf("comments, count = %+v, %d", task.Comments, task.CommentCount)
+			}
+			if reply := task.Comments[0].Replies[0]; reply.ID != 2 || reply.Body != "a reply" || reply.Author != kanban.AuthorUser {
+				t.Fatalf("reply = %+v", reply)
+			}
+		}},
+		{"patch comment", "PATCH", "/api/comments/2", map[string]any{"body": "edited reply"}, 200, func(t *testing.T, r response) {
+			task := wantTask(t, r.body, true)
+			wantCommentKeys(t, r.body)
+			if reply := task.Comments[0].Replies[0]; reply.Body != "edited reply" || reply.EditedAt == nil {
+				t.Fatalf("reply = %+v", reply)
+			}
+		}},
+		{"delete comment", "DELETE", "/api/comments/1", nil, 200, func(t *testing.T, r response) {
+			task := wantTask(t, r.body, true)
+			if len(task.Comments) != 0 || task.CommentCount != 0 {
+				t.Fatalf("comments, count = %+v, %d, want none", task.Comments, task.CommentCount)
 			}
 		}},
 		{"delete task", "DELETE", "/api/tasks/K-2", nil, 204, nil},

@@ -12,13 +12,13 @@ import (
 )
 
 var toolNames = []string{
-	"check_items", "create_task", "delete_checklist", "delete_task", "get_task", "list_projects_and_labels",
+	"add_comment", "check_items", "create_task", "delete_checklist", "delete_task", "get_task", "list_projects_and_labels",
 	"list_tasks", "move_task", "save_checklist", "save_label", "save_project", "update_task",
 }
 
 var readOnlyTools = []string{"list_tasks", "get_task", "list_projects_and_labels"}
 
-const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it."
+const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment."
 
 func listTools(t *testing.T, cs *mcp.ClientSession) map[string]*mcp.Tool {
 	t.Helper()
@@ -112,6 +112,7 @@ var requiredInputs = map[string][]string{
 	"list_projects_and_labels": nil,
 	"save_project":             nil,
 	"save_label":               nil,
+	"add_comment":              {"task", "body"},
 }
 
 func TestRequiredInputs(t *testing.T) {
@@ -300,6 +301,45 @@ func TestSaveChecklistEditKeepsOmittedFields(t *testing.T) {
 	task = callTask(t, cs, "save_checklist", map[string]any{"task": "K-1"})
 	if len(task.Checklists) != 2 || task.Checklists[1].Ordered || len(task.Checklists[1].Items) != 0 {
 		t.Fatalf("save_checklist create with no fields = %+v", task.Checklists)
+	}
+}
+
+// add_comment writes as the agent. get_task returns the comments.
+func TestAddComment(t *testing.T) {
+	_, cs := newSession(t)
+	callTask(t, cs, "create_task", map[string]any{"title": "x"})
+
+	task := callTask(t, cs, "add_comment", map[string]any{"task": "K-1", "body": "  from the agent  "})
+	if len(task.Comments) != 1 || task.CommentCount != 1 {
+		t.Fatalf("add_comment comments, count = %+v, %d", task.Comments, task.CommentCount)
+	}
+	top := task.Comments[0]
+	if top.Author != kanban.AuthorAgent || top.Body != "from the agent" || top.Replies == nil {
+		t.Fatalf("add_comment comment = %+v, want author agent", top)
+	}
+
+	task = callTask(t, cs, "add_comment", map[string]any{"task": "1", "body": "a reply", "reply_to": top.ID})
+	if len(task.Comments) != 1 || len(task.Comments[0].Replies) != 1 {
+		t.Fatalf("add_comment reply_to = %+v", task.Comments)
+	}
+	if r := task.Comments[0].Replies[0]; r.Author != kanban.AuthorAgent || r.Body != "a reply" {
+		t.Fatalf("reply = %+v", r)
+	}
+
+	task = callTask(t, cs, "get_task", map[string]any{"task": "K-1"})
+	if len(task.Comments) != 1 || len(task.Comments[0].Replies) != 1 || task.CommentCount != 2 {
+		t.Fatalf("get_task comments, count = %+v, %d", task.Comments, task.CommentCount)
+	}
+	list := structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{}))
+	if len(list.Tasks) != 1 || list.Tasks[0].CommentCount != 2 || list.Tasks[0].Comments != nil {
+		t.Fatalf("list_tasks = %+v, want count 2 and no comments", list.Tasks)
+	}
+
+	tools := listTools(t, cs)
+	for _, name := range []string{"get_task", "delete_task"} {
+		if !strings.Contains(tools[name].Description, "comments") {
+			t.Fatalf("%s description does not mention comments: %q", name, tools[name].Description)
+		}
 	}
 }
 

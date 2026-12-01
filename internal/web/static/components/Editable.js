@@ -15,8 +15,8 @@ export function useFocus() {
 export const inTextField = (e) => e.target.matches?.('input:not([type=checkbox]), textarea');
 
 // Enter saves (Cmd or Ctrl+Enter when multiline), blur saves, and Escape cancels.
-// Empty text is not saved unless allowEmpty is set.
-export function Editable({ value, onSave, multiline, allowEmpty, placeholder = '', render, class: cls = '' }) {
+// Empty text is not saved unless allowEmpty is set. rows is the textarea height when multiline.
+export function Editable({ value, onSave, multiline, rows = 6, allowEmpty, placeholder = '', render, class: cls = '' }) {
   const [draft, setDraft] = useState(null);
   const ref = useRef();
   const editing = useRef(false);
@@ -54,5 +54,5 @@ export function Editable({ value, onSave, multiline, allowEmpty, placeholder = '
       onKeyDown=${(e) => e.key === 'Enter' && (e.preventDefault(), begin())}>${empty ? placeholder : render ? render(value) : value}</div>`;
   }
   const props = { ref, class: `editing ${cls}`, value: draft, onInput: (e) => setDraft(e.currentTarget.value), onBlur: () => end(true), onKeyDown };
-  return multiline ? html`<textarea rows="6" ...${props} />` : html`<input ...${props} />`;
+  return multiline ? html`<textarea rows=${rows} ...${props} />` : html`<input ...${props} />`;
 }

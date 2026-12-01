@@ -40,6 +40,7 @@ const PATHS = {
   grip: 'M5 3h.01M9 3h.01M5 7h.01M9 7h.01M5 11h.01M9 11h.01',
   trash: 'M2.5 4h9M5.5 4V2.5h3V4M3.5 4l.6 7.5h5.8l.6-7.5',
   tag: 'M2 2h5l5 5-5 5-5-5zM4.6 4.6h.01',
+  comment: 'M3.5 2.5h7A1.5 1.5 0 0112 4v4.5a1.5 1.5 0 01-1.5 1.5H6.5L4 12v-2h-.5A1.5 1.5 0 012 8.5V4a1.5 1.5 0 011.5-1.5z',
 };
 
 // Icon draws one stroke icon from PATHS.

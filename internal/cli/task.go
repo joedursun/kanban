@@ -19,7 +19,7 @@ func (a *app) taskCmd() *cobra.Command {
 	return cmd
 }
 
-// printTask prints one task with its links and checklists.
+// printTask prints one task with its links, checklists, and comments.
 func (a *app) printTask(t kanban.Task) error {
 	return a.print(t, func(w io.Writer) {
 		fmt.Fprintf(w, "%s  %s\nstatus: %s\n", t.Key, t.Title, t.Status)
@@ -56,7 +56,28 @@ func (a *app) printTask(t kanban.Task) error {
 				fmt.Fprintf(w, "  [%s] %d. %s%s\n", mark, i+1, it.Text, note)
 			}
 		}
+		if len(t.Comments) > 0 {
+			fmt.Fprintf(w, "\nComments (%d)\n", t.CommentCount)
+		}
+		for _, th := range t.Comments {
+			printComment(w, th.Comment, "  ")
+			for _, r := range th.Replies {
+				printComment(w, r, "      ")
+			}
+		}
 	})
+}
+
+// printComment prints a comment head and its body lines, each with indent.
+func printComment(w io.Writer, c kanban.Comment, indent string) {
+	edited := ""
+	if c.EditedAt != nil {
+		edited = " (edited)"
+	}
+	fmt.Fprintf(w, "%s%s, %s%s:\n", indent, c.Author, c.CreatedAt.Local().Format("2006-01-02 15:04"), edited)
+	for line := range strings.Lines(c.Body) {
+		fmt.Fprintf(w, "%s  %s\n", indent, strings.TrimSuffix(line, "\n"))
+	}
 }
 
 func (a *app) taskAddCmd() *cobra.Command {

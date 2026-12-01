@@ -62,6 +62,10 @@ type meta struct {
 	Palette   []string            `json:"palette"`
 }
 
+type commentEditInput struct {
+	Body string `json:"body"`
+}
+
 type itemsDoneInput struct {
 	ItemIDs []int64 `json:"item_ids"`
 	Done    bool    `json:"done"`
@@ -106,6 +110,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/tasks/{id}/checklists", s.task(http.StatusCreated, func(ctx context.Context, r *http.Request, id int64) (any, error) {
 		return body(r, func(in kanban.ChecklistInput) (kanban.Task, error) { return svc.CreateChecklist(ctx, id, in) })
 	}))
+	mux.Handle("POST /api/tasks/{id}/comments", s.task(http.StatusCreated, func(ctx context.Context, r *http.Request, id int64) (any, error) {
+		// CommentInput has no JSON author, so a body with "author" fails and the author is always user.
+		return body(r, func(in kanban.CommentInput) (kanban.Task, error) { return svc.AddComment(ctx, id, in) })
+	}))
 
 	mux.Handle("PUT /api/checklists/{id}", s.byID(http.StatusOK, func(ctx context.Context, r *http.Request, id int64) (any, error) {
 		return body(r, func(in kanban.ChecklistUpdate) (kanban.Task, error) { return svc.SaveChecklist(ctx, id, in) })
@@ -117,6 +125,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 		return body(r, func(in itemsDoneInput) (kanban.Task, error) {
 			return svc.SetItemsDone(r.Context(), in.ItemIDs, in.Done)
 		})
+	}))
+
+	mux.Handle("PATCH /api/comments/{id}", s.byID(http.StatusOK, func(ctx context.Context, r *http.Request, id int64) (any, error) {
+		return body(r, func(in commentEditInput) (kanban.Task, error) { return svc.EditComment(ctx, id, in.Body) })
+	}))
+	mux.Handle("DELETE /api/comments/{id}", s.byID(http.StatusOK, func(ctx context.Context, _ *http.Request, id int64) (any, error) {
+		return svc.DeleteComment(ctx, id)
 	}))
 
 	mux.Handle("GET /api/projects", s.handle(http.StatusOK, func(r *http.Request) (any, error) {

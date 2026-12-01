@@ -20,10 +20,21 @@ export function rich(text) {
   return text.split('\n').map((line, i) => html`${i ? html`<br />` : ''}${inline(line, true)}`);
 }
 
+// dateOpts returns the month and day options, with the year when d is not in the current year.
+function dateOpts(d) {
+  const opts = { month: 'short', day: 'numeric' };
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+  return opts;
+}
+
 // shortDate returns "Jul 24", with the year when it is not the current year.
 export function shortDate(iso) {
   const d = new Date(iso);
-  const opts = { month: 'short', day: 'numeric' };
-  if (d.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
-  return d.toLocaleDateString('en-US', opts);
+  return d.toLocaleDateString('en-US', dateOpts(d));
+}
+
+// shortDateTime returns "Jul 24, 3:04 PM", with the year when it is not the current year.
+export function shortDateTime(iso) {
+  const d = new Date(iso);
+  return d.toLocaleString('en-US', { ...dateOpts(d), hour: 'numeric', minute: '2-digit' });
 }
