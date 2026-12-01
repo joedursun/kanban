@@ -18,7 +18,7 @@ var toolNames = []string{
 
 var readOnlyTools = []string{"list_tasks", "get_task", "list_projects_and_labels"}
 
-const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment."
+const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment. Each task has an assignee, user or agent. Your queue is list_tasks with assignee agent. Before you work on a task, read it and its comments with get_task. Continue a task that is in_progress first. Next, take a task in blocked or in_review. The user assigned it back to you with new comments, so read them, move the task to in_progress, and continue. Otherwise take the first todo task; the user orders that column. Move a task to in_progress when you start it. When you finish, move it to in_review, which assigns it back to the user. If you need the user, add a comment and move the task to blocked."
 
 func listTools(t *testing.T, cs *mcp.ClientSession) map[string]*mcp.Tool {
 	t.Helper()
@@ -95,6 +95,21 @@ func TestListToolsAndAnnotations(t *testing.T) {
 	}
 	if !strings.Contains(tools["check_items"].Description, "blocked") {
 		t.Fatal("check_items description does not state the blocked rule")
+	}
+	for _, name := range []string{"list_tasks", "create_task", "update_task"} {
+		if !strings.Contains(tools[name].Description, "assignee") {
+			t.Fatalf("%s description does not mention assignee: %q", name, tools[name].Description)
+		}
+		props, _ := tools[name].InputSchema.(map[string]any)["properties"].(map[string]any)
+		if _, ok := props["assignee"]; !ok {
+			t.Fatalf("%s input schema has no assignee property", name)
+		}
+	}
+	if desc := tools["list_tasks"].Description; !strings.Contains(desc, "lists your queue") {
+		t.Fatalf("list_tasks description does not name the agent queue: %q", desc)
+	}
+	if desc := tools["move_task"].Description; !strings.Contains(desc, "assigns the task to the user") {
+		t.Fatalf("move_task description does not state the hand-back: %q", desc)
 	}
 }
 
@@ -237,6 +252,16 @@ func TestToolInputSemantics(t *testing.T) {
 		t.Fatalf("update_task clear = %+v", task)
 	}
 
+	// assignee sets the assignee, and an omitted assignee keeps it.
+	task = callTask(t, cs, "update_task", map[string]any{"task": "K-1", "assignee": "agent"})
+	if task.Assignee != kanban.AuthorAgent || task.Status != kanban.Todo {
+		t.Fatalf("update_task assignee = %+v", task)
+	}
+	task = callTask(t, cs, "update_task", map[string]any{"task": "K-1", "title": "z"})
+	if task.Assignee != kanban.AuthorAgent {
+		t.Fatalf("update_task with no assignee changed it to %q", task.Assignee)
+	}
+
 	// check_items: done defaults to true, and done false unchecks.
 	task = callTask(t, cs, "check_items", map[string]any{"item_ids": []int64{cl.Items[0].ID}})
 	if !task.Checklists[0].Items[0].Done {
@@ -262,6 +287,17 @@ func TestToolInputSemantics(t *testing.T) {
 	list := structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{"status": []string{"todo"}, "query": "second"}))
 	if len(list.Tasks) != 1 || list.Tasks[0].Key != "K-2" {
 		t.Fatalf("list_tasks = %+v", list.Tasks)
+	}
+
+	// create_task takes an assignee, and list_tasks filters by it.
+	callTask(t, cs, "create_task", map[string]any{"title": "fourth", "assignee": "agent"})
+	list = structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{"assignee": "agent"}))
+	if len(list.Tasks) != 2 || list.Tasks[0].Key != "K-1" || list.Tasks[1].Key != "K-4" {
+		t.Fatalf("list_tasks assignee agent = %+v, want K-1, K-4", list.Tasks)
+	}
+	list = structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{"assignee": "user"}))
+	if len(list.Tasks) != 2 || list.Tasks[0].Key != "K-2" || list.Tasks[1].Key != "K-3" {
+		t.Fatalf("list_tasks assignee user = %+v, want K-2, K-3", list.Tasks)
 	}
 }
 

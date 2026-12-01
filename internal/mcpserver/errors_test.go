@@ -51,6 +51,8 @@ func TestToolErrors(t *testing.T) {
 			map[string]any{"task": "K-1", "status": "doing"}, validStatuses},
 		{"list_tasks unknown status", "list_tasks",
 			map[string]any{"status": []string{"doing"}}, validStatuses},
+		{"update_task unknown assignee", "update_task",
+			map[string]any{"task": "K-1", "assignee": "bot"}, "user, agent"},
 		{"get_task unknown task", "get_task",
 			map[string]any{"task": "K-999"}, ""},
 		{"get_task bad ref", "get_task",

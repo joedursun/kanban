@@ -136,6 +136,7 @@ type Task struct {
 	Title             string      `json:"title"`
 	Description       string      `json:"description"`
 	Status            Status      `json:"status"`
+	Assignee          Author      `json:"assignee"`
 	Position          int         `json:"position"`
 	Project           *ProjectRef `json:"project"`
 	Labels            []Label     `json:"labels"` // never nil, sorted by name
@@ -149,7 +150,7 @@ type Task struct {
 	Comments          []Thread    `json:"comments,omitzero"`   // nil in ListTasks, non-nil elsewhere
 }
 
-// Author is the actor that wrote a comment. The front door sets it.
+// Author is the user or the agent. It is the writer of a comment and the assignee of a task.
 type Author string
 
 const (
@@ -178,11 +179,12 @@ type CommentInput struct {
 }
 
 type TaskFilter struct {
-	View    string   // "" or "active", "backlog", "all"; other values are invalid (field "view")
-	Status  []Status // narrows the view
-	Project string   // "" any; "0" or "none" no project; else id or name
-	Labels  []string // ids or names; the task must have all of them
-	Query   string
+	View     string   // "" or "active", "backlog", "all"; other values are invalid (field "view")
+	Status   []Status // narrows the view
+	Project  string   // "" any; "0" or "none" no project; else id or name
+	Labels   []string // ids or names; the task must have all of them
+	Assignee string   // "" any; else "user" or "agent"
+	Query    string
 }
 
 type ItemInput struct {
@@ -207,6 +209,7 @@ type CreateTaskInput struct {
 	Title       string           `json:"title"`
 	Description string           `json:"description"`
 	Status      Status           `json:"status"`
+	Assignee    Author           `json:"assignee"` // "" means user
 	Project     string           `json:"project"`
 	Labels      []string         `json:"labels"`
 	Links       []string         `json:"links"`
@@ -218,6 +221,7 @@ type UpdateTaskInput struct {
 	Title       *string   `json:"title"`
 	Description *string   `json:"description"`
 	Project     *string   `json:"project"`
+	Assignee    *Author   `json:"assignee"`
 	Labels      *[]string `json:"labels"`
 	Links       *[]string `json:"links"`
 }

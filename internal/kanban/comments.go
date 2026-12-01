@@ -18,8 +18,8 @@ func (s *Service) AddComment(ctx context.Context, taskID int64, in CommentInput)
 			return 0, err
 		}
 		author := cmp.Or(in.Author, AuthorUser)
-		if author != AuthorUser && author != AuthorAgent {
-			return 0, invalid("author", "unknown author %q, valid authors: %s, %s", author, AuthorUser, AuthorAgent)
+		if err := checkActor("author", author); err != nil {
+			return 0, err
 		}
 		var parent any
 		if in.ParentID != 0 {

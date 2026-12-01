@@ -159,6 +159,86 @@ func TestMoveDone(t *testing.T) {
 	}
 }
 
+// A status change into blocked, in_review or done assigns the task to the user.
+func TestMoveHandsBack(t *testing.T) {
+	tests := []struct {
+		name     string
+		from     kanban.Status
+		assignee kanban.Author
+		to       kanban.Status
+		reorder  bool // move before another task in the target column
+		want     kanban.Author
+	}{
+		{"agent to in_review", kanban.Todo, kanban.AuthorAgent, kanban.InReview, false, kanban.AuthorUser},
+		{"agent to blocked", kanban.Todo, kanban.AuthorAgent, kanban.Blocked, false, kanban.AuthorUser},
+		{"agent to done", kanban.Todo, kanban.AuthorAgent, kanban.Done, false, kanban.AuthorUser},
+		{"agent to in_progress", kanban.Todo, kanban.AuthorAgent, kanban.InProgress, false, kanban.AuthorAgent},
+		{"agent reorder in todo", kanban.Todo, kanban.AuthorAgent, kanban.Todo, true, kanban.AuthorAgent},
+		{"agent reorder in in_review", kanban.InReview, kanban.AuthorAgent, kanban.InReview, true, kanban.AuthorAgent},
+		{"agent reorder in blocked", kanban.Blocked, kanban.AuthorAgent, kanban.Blocked, true, kanban.AuthorAgent},
+		{"user to in_progress", kanban.Todo, kanban.AuthorUser, kanban.InProgress, false, kanban.AuthorUser},
+		{"user to in_review", kanban.Todo, kanban.AuthorUser, kanban.InReview, false, kanban.AuthorUser},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newService(t)
+			other := mustCreate(t, s, kanban.CreateTaskInput{Title: "other", Status: tt.to})
+			task := mustCreate(t, s, kanban.CreateTaskInput{Title: "task", Status: tt.from})
+			// The assignment happens in the start column, after the task is there.
+			if _, err := s.UpdateTask(t.Context(), task.ID, kanban.UpdateTaskInput{Assignee: &tt.assignee}); err != nil {
+				t.Fatalf("UpdateTask(assignee %s): %v", tt.assignee, err)
+			}
+			in := kanban.MoveInput{Status: tt.to}
+			if tt.reorder {
+				in.BeforeID = &other.ID
+			}
+			got := mustMove(t, s, task.ID, in)
+			if got.Assignee != tt.want || got.Status != tt.to {
+				t.Fatalf("after move: assignee, status = %q, %q, want %q, %q", got.Assignee, got.Status, tt.want, tt.to)
+			}
+			if stored := mustGet(t, s, task.ID); stored.Assignee != tt.want {
+				t.Fatalf("GetTask assignee = %q, want %q", stored.Assignee, tt.want)
+			}
+		})
+	}
+}
+
+// A move that fails keeps the assignee, and a move from done to done is no status change.
+func TestMoveHandBackOnlyOnSuccess(t *testing.T) {
+	s := newService(t)
+	other := mustCreate(t, s, kanban.CreateTaskInput{Title: "other"})
+	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "task", Assignee: kanban.AuthorAgent})
+	for _, st := range []kanban.Status{kanban.InReview, kanban.Done} {
+		_, err := s.MoveTask(t.Context(), task.ID, kanban.MoveInput{Status: st, BeforeID: &other.ID})
+		wantCode(t, err, kanban.CodeInvalid)
+		if got := mustGet(t, s, task.ID); got.Assignee != kanban.AuthorAgent || got.Status != kanban.Todo {
+			t.Fatalf("failed move to %s: assignee, status = %q, %q, want agent, todo", st, got.Assignee, got.Status)
+		}
+	}
+
+	done := mustCreate(t, s, kanban.CreateTaskInput{Title: "done", Status: kanban.Done, Assignee: kanban.AuthorAgent})
+	if got := mustMove(t, s, done.ID, kanban.MoveInput{Status: kanban.Done}); got.Assignee != kanban.AuthorAgent {
+		t.Fatalf("done to done: assignee = %q, want agent", got.Assignee)
+	}
+}
+
+// An assignment after a hand-back stays until the next status change.
+func TestAssignAfterHandBackStays(t *testing.T) {
+	s := newService(t)
+	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "x", Assignee: kanban.AuthorAgent})
+	mustMove(t, s, task.ID, kanban.MoveInput{Status: kanban.InReview})
+	got, err := s.UpdateTask(t.Context(), task.ID, kanban.UpdateTaskInput{Assignee: ptr(kanban.AuthorAgent)})
+	if err != nil || got.Assignee != kanban.AuthorAgent || got.Status != kanban.InReview || got.Position != 0 {
+		t.Fatalf("assign in in_review = %+v, %v, want agent, in_review, position 0", got, err)
+	}
+	if got := mustMove(t, s, task.ID, kanban.MoveInput{}); got.Assignee != kanban.AuthorAgent {
+		t.Fatalf("move with no status change: assignee = %q, want agent", got.Assignee)
+	}
+	if got := mustMove(t, s, task.ID, kanban.MoveInput{Status: kanban.Blocked}); got.Assignee != kanban.AuthorUser {
+		t.Fatalf("next status change: assignee = %q, want user", got.Assignee)
+	}
+}
+
 // boardModel is the expected order of every column.
 type boardModel map[kanban.Status][]int64
 

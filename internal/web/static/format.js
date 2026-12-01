@@ -1,6 +1,9 @@
 // Text and date formatting. Only inline code spans and URLs render, not Markdown.
 import { html } from './html.js';
 
+// ACTORS maps an author or assignee id to its display name.
+export const ACTORS = { user: 'You', agent: 'Agent' };
+
 const URL_RE = /(https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]])/g;
 const stop = (e) => e.stopPropagation();
 

@@ -51,3 +51,11 @@ func checkStatus(s Status) error {
 	}
 	return invalid("status", "unknown status %q, valid statuses: %s", s, StatusNames())
 }
+
+// checkActor returns an invalid error for field that lists the valid actors when a is not one of them.
+func checkActor(field string, a Author) error {
+	if a != AuthorUser && a != AuthorAgent {
+		return invalid(field, "unknown %s %q, valid %ss: %s, %s", field, a, field, AuthorUser, AuthorAgent)
+	}
+	return nil
+}

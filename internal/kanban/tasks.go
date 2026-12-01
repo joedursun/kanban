@@ -18,7 +18,7 @@ var statusRank = func() string {
 	return b.String() + " END"
 }()
 
-const taskSelect = `SELECT t.id, t.title, t.description, t.status, t.position, t.created_at, t.updated_at,
+const taskSelect = `SELECT t.id, t.title, t.description, t.status, t.assignee, t.position, t.created_at, t.updated_at,
   t.completed_at, p.id, p.name, p.color
 FROM tasks t LEFT JOIN projects p ON p.id = t.project_id`
 
@@ -66,6 +66,12 @@ func (s *Service) filterSQL(ctx context.Context, tx *sql.Tx, f TaskFilter) (stri
 			a = append(a, st)
 		}
 		add("t.status IN ("+placeholders(len(a))+")", a...)
+	}
+	if f.Assignee != "" {
+		if err := checkActor("assignee", Author(f.Assignee)); err != nil {
+			return "", nil, err
+		}
+		add("t.assignee = ?", f.Assignee)
 	}
 	if f.Project != "" {
 		id, err := resolveProject(ctx, tx, f.Project)
@@ -119,6 +125,10 @@ func (s *Service) CreateTask(ctx context.Context, in CreateTaskInput) (Task, err
 		if err := checkStatus(st); err != nil {
 			return 0, err
 		}
+		assignee := cmp.Or(in.Assignee, AuthorUser)
+		if err := checkActor("assignee", assignee); err != nil {
+			return 0, err
+		}
 		projectID, err := resolveProject(ctx, tx, in.Project)
 		if err != nil {
 			return 0, err
@@ -131,8 +141,8 @@ func (s *Service) CreateTask(ctx context.Context, in CreateTaskInput) (Task, err
 		} else if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM tasks WHERE status = ?", st).Scan(&pos); err != nil {
 			return 0, err
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (title, description, status, position, project_id, created_at, updated_at, completed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, pos, projectID, now, now, completed)
+		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (title, description, status, assignee, position, project_id, created_at, updated_at, completed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, pos, projectID, now, now, completed)
 		if err != nil {
 			return 0, err
 		}
@@ -184,6 +194,14 @@ func (s *Service) UpdateTask(ctx context.Context, id int64, in UpdateTaskInput) 
 				return 0, err
 			}
 			if err := set("project_id", projectID); err != nil {
+				return 0, err
+			}
+		}
+		if in.Assignee != nil {
+			if err := checkActor("assignee", *in.Assignee); err != nil {
+				return 0, err
+			}
+			if err := set("assignee", *in.Assignee); err != nil {
 				return 0, err
 			}
 		}
@@ -295,7 +313,7 @@ func queryTasks(ctx context.Context, tx *sql.Tx, suffix string, args ...any) ([]
 		var created, updated string
 		var completed, pName, pColor sql.NullString
 		var pID sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Title, &t.Description, &t.Status, &t.Position, &created, &updated,
+		if err := rows.Scan(&t.ID, &t.Title, &t.Description, &t.Status, &t.Assignee, &t.Position, &created, &updated,
 			&completed, &pID, &pName, &pColor); err != nil {
 			return nil, err
 		}

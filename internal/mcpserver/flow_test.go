@@ -23,6 +23,19 @@ func TestAgentFlow(t *testing.T) {
 	})
 	ref := created.Key
 
+	// The user assigns the task to the agent, and it is then in the agent queue.
+	if _, err := svc.UpdateTask(t.Context(), created.ID, kanban.UpdateTaskInput{Assignee: new(kanban.AuthorAgent)}); err != nil {
+		t.Fatalf("UpdateTask(assignee agent): %v", err)
+	}
+	queue := structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{"assignee": "agent"}))
+	if len(queue.Tasks) != 1 || queue.Tasks[0].Key != ref || queue.Tasks[0].Assignee != kanban.AuthorAgent {
+		t.Fatalf("agent queue = %+v, want %s", queue.Tasks, ref)
+	}
+	started := callTask(t, cs, "move_task", map[string]any{"task": ref, "status": "in_progress"})
+	if started.Status != kanban.InProgress || started.Assignee != kanban.AuthorAgent {
+		t.Fatalf("move_task in_progress: status, assignee = %q, %q, want in_progress, agent", started.Status, started.Assignee)
+	}
+
 	got := callTask(t, cs, "get_task", map[string]any{"task": ref})
 	if len(got.Checklists) != 1 {
 		t.Fatalf("get_task checklists = %+v", got.Checklists)
@@ -43,8 +56,12 @@ func TestAgentFlow(t *testing.T) {
 	}
 
 	moved := callTask(t, cs, "move_task", map[string]any{"task": ref, "status": "in_review"})
-	if moved.Status != kanban.InReview {
-		t.Fatalf("move_task status = %q", moved.Status)
+	if moved.Status != kanban.InReview || moved.Assignee != kanban.AuthorUser {
+		t.Fatalf("move_task in_review: status, assignee = %q, %q, want in_review, user", moved.Status, moved.Assignee)
+	}
+	queue = structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{"assignee": "agent"}))
+	if len(queue.Tasks) != 0 {
+		t.Fatalf("agent queue after in_review = %+v, want empty", queue.Tasks)
 	}
 
 	list := structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{"query": "pro-1256"}))

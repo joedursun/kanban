@@ -137,7 +137,7 @@ const seedTime = "2026-01-02T03:04:05Z"
 
 // seedV1 makes a version 1 database at path with raw SQL only, so it does not depend on later migrations.
 // It returns the dump of the seeded database.
-func seedV1(t *testing.T, path string) map[string][]string {
+func seedV1(t *testing.T, path string) map[string]tableRows {
 	t.Helper()
 	schema, err := fs.ReadFile(migrations, "migrations/0001_init.sql")
 	if err != nil {
@@ -171,12 +171,17 @@ func seedV1(t *testing.T, path string) map[string][]string {
 	return want
 }
 
-// dump returns every column of every row of every table in db, with sqlite_sequence, as sorted text per table.
-func dump(t *testing.T, db *sql.DB) map[string][]string {
+// tableRows is the column names and the sorted rows, as text, of one table.
+type tableRows struct {
+	cols []string
+	rows []string
+}
+
+// dump returns every column of every row of every table in db, with sqlite_sequence.
+func dump(t *testing.T, db *sql.DB) map[string]tableRows {
 	t.Helper()
-	ctx := t.Context()
 	var tables []string
-	rows, err := db.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type = 'table' AND (name NOT LIKE 'sqlite_%' OR name = 'sqlite_sequence')")
+	rows, err := db.QueryContext(t.Context(), "SELECT name FROM sqlite_master WHERE type = 'table' AND (name NOT LIKE 'sqlite_%' OR name = 'sqlite_sequence')")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,45 +197,53 @@ func dump(t *testing.T, db *sql.DB) map[string][]string {
 	}
 	rows.Close()
 
-	out := map[string][]string{}
+	out := map[string]tableRows{}
 	for _, table := range tables {
-		rows, err := db.QueryContext(ctx, "SELECT * FROM "+table)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cols, err := rows.Columns()
-		if err != nil {
-			t.Fatal(err)
-		}
-		lines := []string{}
-		for rows.Next() {
-			vals := make([]any, len(cols))
-			ptrs := make([]any, len(cols))
-			for i := range vals {
-				ptrs[i] = &vals[i]
-			}
-			if err := rows.Scan(ptrs...); err != nil {
-				t.Fatal(err)
-			}
-			lines = append(lines, fmt.Sprintf("%#v", vals))
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		rows.Close()
-		slices.Sort(lines)
-		out[table] = lines
+		out[table] = dumpTable(t, db, table, "*")
 	}
 	return out
 }
 
-// wantSameRows checks that each table in want has exactly the same rows in db.
-func wantSameRows(t *testing.T, db *sql.DB, want map[string][]string) {
+// dumpTable returns the given columns of every row of table. cols is "*" or a list for SELECT.
+func dumpTable(t *testing.T, db *sql.DB, table, cols string) tableRows {
 	t.Helper()
-	got := dump(t, db)
-	for table, rows := range want {
-		if !slices.Equal(got[table], rows) {
-			t.Fatalf("table %s rows:\n got %v\nwant %v", table, got[table], rows)
+	rows, err := db.QueryContext(t.Context(), "SELECT "+cols+" FROM "+table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	names, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{}
+	for rows.Next() {
+		vals := make([]any, len(names))
+		ptrs := make([]any, len(names))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, fmt.Sprintf("%#v", vals))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(lines)
+	return tableRows{cols: names, rows: lines}
+}
+
+// wantSameRows checks that each table in want has exactly the same rows in db.
+// It compares only the columns in want, so a column that a later migration adds does not count.
+func wantSameRows(t *testing.T, db *sql.DB, want map[string]tableRows) {
+	t.Helper()
+	for table, w := range want {
+		// Brackets make a missing column an error. SQLite reads an unknown double-quoted name as a string.
+		got := dumpTable(t, db, table, "["+strings.Join(w.cols, "], [")+"]")
+		if !slices.Equal(got.rows, w.rows) {
+			t.Fatalf("table %s rows:\n got %v\nwant %v", table, got.rows, w.rows)
 		}
 	}
 }
@@ -282,7 +295,7 @@ func tableExists(t *testing.T, db *sql.DB, name string) bool {
 
 // upgraded seeds a version 1 file and opens it with the synthetic migration at backupTime.
 // It returns the dump of the seeded database.
-func upgraded(t *testing.T) (string, *Service, map[string][]string) {
+func upgraded(t *testing.T) (string, *Service, map[string]tableRows) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "k.db")
 	want := seedV1(t, path)
@@ -623,7 +636,8 @@ const rebuildTasksSQL = `CREATE TABLE tasks_new (
   project_id   INTEGER REFERENCES projects(id) ON DELETE SET NULL,
   created_at   TEXT NOT NULL,
   updated_at   TEXT NOT NULL,
-  completed_at TEXT
+  completed_at TEXT,
+  assignee     TEXT NOT NULL DEFAULT 'user'
 );
 INSERT INTO tasks_new SELECT * FROM tasks;
 DELETE FROM sqlite_sequence WHERE name = 'tasks_new';
@@ -769,6 +783,23 @@ func TestOpenUpgradesSeededV1(t *testing.T) {
 	if len(task.Comments) != 1 || task.Comments[0].Body != "after upgrade" || task.CommentCount != 1 {
 		t.Fatalf("comments, count = %+v, %d", task.Comments, task.CommentCount)
 	}
+
+	// Rows from before the assignee column belong to the user.
+	user := fmt.Sprintf("%#v", []any{"user"})
+	if got := dumpTable(t, s.db, "tasks", "assignee").rows; !slices.Equal(got, []string{user, user}) {
+		t.Fatalf("raw assignees = %v, want two of %s", got, user)
+	}
+	for _, id := range []int64{1, 2} {
+		if task, err := s.GetTask(t.Context(), id); err != nil || task.Assignee != AuthorUser {
+			t.Fatalf("GetTask(%d) assignee = %q, %v, want user", id, task.Assignee, err)
+		}
+	}
+	agent := AuthorAgent
+	task, err = s.UpdateTask(t.Context(), 1, UpdateTaskInput{Assignee: &agent})
+	if err != nil || task.Assignee != AuthorAgent {
+		t.Fatalf("UpdateTask(assignee agent) on a seeded task = %q, %v, want agent", task.Assignee, err)
+	}
+
 	if got := backups(t, path, "v1-*"); len(got) != 1 {
 		t.Fatalf("backups = %v, want one", got)
 	}

@@ -114,6 +114,26 @@ func TestTaskCommands(t *testing.T) {
 		t.Fatalf("task list after rm = %+v", list)
 	}
 
+	third := runJSON[kanban.Task](c, "task", "add", "Agent work", "-a", "agent")
+	if third.Key != "K-3" || third.Assignee != kanban.AuthorAgent {
+		t.Fatalf("task add -a agent = %+v", third)
+	}
+	list = runJSON[taskList](c, "task", "list", "-a", "agent")
+	if len(list.Tasks) != 1 || list.Tasks[0].Key != "K-3" {
+		t.Fatalf("task list -a agent = %+v, want K-3", list)
+	}
+	assigned := runJSON[kanban.Task](c, "task", "assign", "K-2", "agent")
+	if assigned.Assignee != kanban.AuthorAgent || assigned.Status != kanban.InProgress {
+		t.Fatalf("task assign = %+v, want agent and status kept", assigned)
+	}
+	list = runJSON[taskList](c, "task", "list", "--assignee", "agent")
+	if len(list.Tasks) != 2 || list.Tasks[0].Key != "K-3" || list.Tasks[1].Key != "K-2" {
+		t.Fatalf("task list --assignee agent = %+v, want K-3, K-2", list)
+	}
+	if out := c.ok("task", "show", "K-2"); !strings.Contains(out, "assignee: agent") {
+		t.Fatalf("task show does not print the assignee:\n%s", out)
+	}
+
 	// Text output is free form and not checked, but it must not fail.
 	c.ok("task", "list")
 	c.ok("task", "show", "K-2")
@@ -212,6 +232,7 @@ func TestErrorExit(t *testing.T) {
 		{"unknown status", []string{"task", "move", "K-1", "nope"},
 			`unknown status "nope", valid statuses: backlog, todo, in_progress, blocked, in_review, done`},
 		{"blank title in json mode", []string{"task", "add", "  ", "--json"}, ""},
+		{"unknown assignee", []string{"task", "assign", "K-1", "bot"}, ""},
 		{"unknown task", []string{"task", "show", "K-99"}, ""},
 		{"unknown project", []string{"project", "rm", "nope"}, ""},
 		{"unknown command", []string{"nope"}, ""},

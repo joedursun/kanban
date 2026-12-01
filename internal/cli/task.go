@@ -14,15 +14,15 @@ import (
 )
 
 func (a *app) taskCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "task", Short: "Add, list, show, move, and remove tasks"}
-	cmd.AddCommand(a.taskAddCmd(), a.taskListCmd(), a.taskShowCmd(), a.taskMoveCmd(), a.taskRmCmd())
+	cmd := &cobra.Command{Use: "task", Short: "Add, list, show, move, assign, and remove tasks"}
+	cmd.AddCommand(a.taskAddCmd(), a.taskListCmd(), a.taskShowCmd(), a.taskMoveCmd(), a.taskAssignCmd(), a.taskRmCmd())
 	return cmd
 }
 
 // printTask prints one task with its links, checklists, and comments.
 func (a *app) printTask(t kanban.Task) error {
 	return a.print(t, func(w io.Writer) {
-		fmt.Fprintf(w, "%s  %s\nstatus: %s\n", t.Key, t.Title, t.Status)
+		fmt.Fprintf(w, "%s  %s\nstatus: %s\nassignee: %s\n", t.Key, t.Title, t.Status, t.Assignee)
 		if t.Project != nil {
 			fmt.Fprintf(w, "project: %s\n", t.Project.Name)
 		}
@@ -99,6 +99,7 @@ func (a *app) taskAddCmd() *cobra.Command {
 	f := cmd.Flags()
 	f.StringVarP(&status, "status", "s", "", "status (default todo)")
 	f.StringVarP(&in.Project, "project", "p", "", "project name or id")
+	f.StringVarP((*string)(&in.Assignee), "assignee", "a", "", "user (default) or agent")
 	f.StringArrayVarP(&in.Labels, "label", "l", nil, "label name; repeat for more")
 	f.StringArrayVar(&in.Links, "link", nil, "pull request URL, ticket URL, ticket ID, or URL; repeat for more")
 	f.StringVarP(&in.Description, "description", "d", "", "description")
@@ -127,7 +128,7 @@ func (a *app) taskListCmd() *cobra.Command {
 					if t.Project != nil {
 						project = t.Project.Name
 					}
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", t.Key, t.Status, project, t.Title)
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", t.Key, t.Status, t.Assignee, project, t.Title)
 				}
 				tw.Flush()
 			})
@@ -138,6 +139,7 @@ func (a *app) taskListCmd() *cobra.Command {
 	fl.StringArrayVarP(&statuses, "status", "s", nil, "status; repeat for more")
 	fl.StringVarP(&f.Project, "project", "p", "", "project name or id; 0 or none for tasks with no project")
 	fl.StringArrayVarP(&f.Labels, "label", "l", nil, "label name or id; repeat to require more")
+	fl.StringVarP(&f.Assignee, "assignee", "a", "", "user or agent")
 	fl.StringVarP(&f.Query, "query", "q", "", "text in the title, description, key, or link labels")
 	return cmd
 }
@@ -173,6 +175,18 @@ func (a *app) taskMoveCmd() *cobra.Command {
 	return a.taskRefCmd("move <task> <status>", "Move a task to the bottom of a column", 2,
 		func(ctx context.Context, svc *kanban.Service, id int64, args []string) error {
 			t, err := svc.MoveTask(ctx, id, kanban.MoveInput{Status: kanban.Status(args[1])})
+			if err != nil {
+				return err
+			}
+			return a.printTask(t)
+		})
+}
+
+func (a *app) taskAssignCmd() *cobra.Command {
+	return a.taskRefCmd("assign <task> <user|agent>", "Assign a task to the user or the agent", 2,
+		func(ctx context.Context, svc *kanban.Service, id int64, args []string) error {
+			assignee := kanban.Author(args[1])
+			t, err := svc.UpdateTask(ctx, id, kanban.UpdateTaskInput{Assignee: &assignee})
 			if err != nil {
 				return err
 			}

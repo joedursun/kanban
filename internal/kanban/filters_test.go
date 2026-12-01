@@ -75,9 +75,9 @@ func newFilterFixture(t *testing.T) filterFixture {
 		proj:     proj,
 		a:        mustCreate(t, s, kanban.CreateTaskInput{Title: "only a", Project: "Kanban", Labels: []string{"a"}}),
 		b:        mustCreate(t, s, kanban.CreateTaskInput{Title: "only b", Project: "Other", Labels: []string{"b"}}),
-		ab:       mustCreate(t, s, kanban.CreateTaskInput{Title: "a and b", Project: "Kanban", Labels: []string{"a", "b"}}),
+		ab:       mustCreate(t, s, kanban.CreateTaskInput{Title: "a and b", Project: "Kanban", Labels: []string{"a", "b"}, Assignee: kanban.AuthorAgent}),
 		none:     mustCreate(t, s, kanban.CreateTaskInput{Title: "no project"}),
-		blockedA: mustCreate(t, s, kanban.CreateTaskInput{Title: "blocked a", Status: kanban.Blocked, Labels: []string{"a"}}),
+		blockedA: mustCreate(t, s, kanban.CreateTaskInput{Title: "blocked a", Status: kanban.Blocked, Labels: []string{"a"}, Assignee: kanban.AuthorAgent}),
 	}
 }
 
@@ -104,6 +104,9 @@ func TestListTasksFilters(t *testing.T) {
 		{"all of two labels", kanban.TaskFilter{Labels: []string{"a", "B"}}, idsOf(f.ab)},
 		{"label id", kanban.TaskFilter{Labels: []string{strconv.FormatInt(labelA.ID, 10)}}, idsOf(f.a, f.ab, f.blockedA)},
 		{"label and project", kanban.TaskFilter{Labels: []string{"a"}, Project: "0"}, idsOf(f.blockedA)},
+		{"assignee agent", kanban.TaskFilter{Assignee: "agent"}, idsOf(f.ab, f.blockedA)},
+		{"assignee user", kanban.TaskFilter{Assignee: "user"}, idsOf(f.a, f.b, f.none)},
+		{"assignee and status", kanban.TaskFilter{Assignee: "agent", Status: []kanban.Status{kanban.Todo}}, idsOf(f.ab)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -124,6 +127,7 @@ func TestListTasksFilterErrors(t *testing.T) {
 		{"unknown project id", kanban.TaskFilter{Project: "999"}, kanban.CodeNotFound},
 		{"unknown label", kanban.TaskFilter{Labels: []string{"a", "nope"}}, kanban.CodeNotFound},
 		{"unknown status", kanban.TaskFilter{Status: []kanban.Status{"nope"}}, kanban.CodeInvalid},
+		{"unknown assignee", kanban.TaskFilter{Assignee: "bot"}, kanban.CodeInvalid},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -131,10 +135,32 @@ func TestListTasksFilterErrors(t *testing.T) {
 			wantCode(t, err, tt.code)
 		})
 	}
+	_, err := f.s.ListTasks(t.Context(), kanban.TaskFilter{Assignee: "bot"})
+	wantInvalidField(t, err, "assignee")
 	// A filter must not create a label.
 	if _, err := f.s.FindLabel(t.Context(), "nope"); kanban.CodeOf(err) != kanban.CodeNotFound {
 		t.Fatalf("FindLabel(nope) err = %v, want not_found", err)
 	}
+}
+
+// The agent queue is the default view filtered to the agent, in board order.
+func TestAgentQueueOrder(t *testing.T) {
+	s := newService(t)
+	agent := func(title string, st kanban.Status) kanban.Task {
+		t.Helper()
+		return mustCreate(t, s, kanban.CreateTaskInput{Title: title, Status: st, Assignee: kanban.AuthorAgent})
+	}
+	prog := agent("in progress", kanban.InProgress)
+	q1 := agent("q1", kanban.Todo)
+	mustCreate(t, s, kanban.CreateTaskInput{Title: "user todo"})
+	q2 := agent("q2", kanban.Todo)
+	q3 := agent("q3", kanban.Todo)
+	agent("backlog", kanban.Backlog)
+	mustCreate(t, s, kanban.CreateTaskInput{Title: "user in progress", Status: kanban.InProgress})
+	mustMove(t, s, q3.ID, kanban.MoveInput{BeforeID: &q1.ID})
+
+	got := mustList(t, s, kanban.TaskFilter{Assignee: "agent"})
+	wantIDs(t, "agent queue", taskIDs(got), idsOf(q3, q1, q2, prog))
 }
 
 func TestListTasksQuery(t *testing.T) {

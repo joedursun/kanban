@@ -2,10 +2,10 @@
 import { useState } from 'preact/hooks';
 import { html } from '../html.js';
 import { StatusIcon, Icon } from '../icons.js';
-import { inline, shortDate } from '../format.js';
+import { ACTORS, inline, shortDate } from '../format.js';
 import { draggable, dropZone } from '../dnd.js';
 import { useFocus } from './Editable.js';
-import { useStore, createTask, moveTask, openTask } from '../store.js';
+import { useStore, createTask, moveTask, openTask, updateTask } from '../store.js';
 
 const CARD = 'application/x-kanban-card';
 
@@ -30,6 +30,16 @@ export const ProjectChip = ({ project }) => html`<${Chip} icon="project" iconCol
 export const LinkChip = ({ link, onRemove }) =>
   html`<${Chip} icon=${LINK_ICONS[link.kind]} href=${link.url || null} title=${link.url || link.label} onRemove=${onRemove}>${link.label}<//>`;
 
+// AssigneeChip shows the assignee. A click assigns the task to the other actor.
+export function AssigneeChip({ task }) {
+  const agent = task.assignee === 'agent';
+  const title = agent ? 'Assigned to the agent. Click to assign to you.' : 'Assigned to you. Click to assign to the agent.';
+  return html`<button class=${`chip assignee ${task.assignee}`} title=${title} aria-label=${title}
+    onClick=${(e) => (e.stopPropagation(), updateTask(task, { assignee: agent ? 'user' : 'agent' }))}>
+    <${Icon} name=${task.assignee} /><span>${ACTORS[task.assignee]}</span>
+  </button>`;
+}
+
 function Card({ task }) {
   const p = task.checklist_progress;
   const onKeyDown = (e) => {
@@ -37,7 +47,7 @@ function Card({ task }) {
     e.preventDefault();
     openTask(task.key);
   };
-  return html`<div class="card" data-id=${task.id} tabindex="0" aria-label=${`${task.key} ${task.title}`} ...${draggable(CARD, task.id)}
+  return html`<div class=${`card ${task.assignee === 'agent' ? 'agent' : ''}`} data-id=${task.id} tabindex="0" aria-label=${`${task.key} ${task.title}`} ...${draggable(CARD, task.id)}
     onClick=${() => openTask(task.key)} onKeyDown=${onKeyDown}>
     <div class="card-head"><span class="key">${task.key}</span><${StatusIcon} status=${task.status} size=${13} /></div>
     <div class="card-title">${inline(task.title)}</div>
@@ -48,7 +58,10 @@ function Card({ task }) {
       ${task.comment_count > 0 && html`<${Chip} icon="comment" title="Comments">${task.comment_count}<//>`}
       ${task.links.map((l, i) => html`<${LinkChip} key=${i} link=${l} />`)}
     </div>
-    <div class="created">Created ${shortDate(task.created_at)}</div>
+    <div class="card-foot">
+      <span class="created">Created ${shortDate(task.created_at)}</span>
+      <${AssigneeChip} task=${task} />
+    </div>
   </div>`;
 }
 

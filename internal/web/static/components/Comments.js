@@ -3,11 +3,9 @@
 import { useRef, useState } from 'preact/hooks';
 import { html } from '../html.js';
 import { Icon } from '../icons.js';
-import { rich, shortDateTime } from '../format.js';
+import { ACTORS, rich, shortDateTime } from '../format.js';
 import { addComment, editComment, deleteComment } from '../store.js';
 import { Editable, useFocus } from './Editable.js';
-
-const AUTHORS = { user: 'You', agent: 'Agent' };
 
 // fullDate uses the same locale as shortDateTime.
 const fullDate = (iso) => new Date(iso).toLocaleString('en-US');
@@ -56,7 +54,7 @@ function CommentItem({ comment: c, replies = 0 }) {
   const remove = () => confirm(`Delete ${what}?`) && deleteComment(c);
   return html`<div class="comment">
     <div class="comment-head">
-      <span class="comment-author">${AUTHORS[c.author] || c.author}</span>
+      <span class="comment-author">${ACTORS[c.author] || c.author}</span>
       <span class="muted" title=${fullDate(c.created_at)}>${shortDateTime(c.created_at)}</span>
       ${c.edited_at && html`<span class="muted" title=${`Edited ${fullDate(c.edited_at)}`}>edited</span>`}
       <span class="spacer" />

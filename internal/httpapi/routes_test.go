@@ -176,6 +176,11 @@ func TestRoutes(t *testing.T) {
 				t.Fatalf("task = %+v", task)
 			}
 		}},
+		{"create task bad assignee", "POST", "/api/tasks", map[string]any{"title": "x", "assignee": "bot"}, 400, func(t *testing.T, r response) {
+			if e := wantError(t, r, 400, kanban.CodeInvalid); e.Error.Field != "assignee" {
+				t.Fatalf("field = %q, want assignee", e.Error.Field)
+			}
+		}},
 		{"list tasks", "GET", "/api/tasks", nil, 200, func(t *testing.T, r response) {
 			if got := wantTaskList(t, r.body); len(got) != 2 || got[0].ID != tid {
 				t.Fatalf("tasks = %+v", got)
@@ -212,14 +217,40 @@ func TestRoutes(t *testing.T) {
 				t.Fatalf("project is not null: %s", r.body)
 			}
 		}},
+		{"patch task assignee", "PATCH", fmt.Sprintf("/api/tasks/%d", tid), map[string]any{"assignee": "agent"}, 200, func(t *testing.T, r response) {
+			task := wantTask(t, r.body, true)
+			if task.Assignee != kanban.AuthorAgent || task.Status != kanban.Todo || task.Title != "Renamed" {
+				t.Fatalf("task = %+v, want only the assignee changed", task)
+			}
+		}},
+		{"list tasks by assignee", "GET", "/api/tasks?assignee=agent", nil, 200, func(t *testing.T, r response) {
+			if got := wantTaskList(t, r.body); len(got) != 1 || got[0].ID != tid || got[0].Assignee != kanban.AuthorAgent {
+				t.Fatalf("tasks = %+v, want only K-1", got)
+			}
+		}},
+		{"list tasks bad assignee", "GET", "/api/tasks?assignee=bot", nil, 400, func(t *testing.T, r response) {
+			if e := wantError(t, r, 400, kanban.CodeInvalid); e.Error.Field != "assignee" {
+				t.Fatalf("field = %q, want assignee", e.Error.Field)
+			}
+		}},
+		{"patch task bad assignee", "PATCH", fmt.Sprintf("/api/tasks/%d", tid), map[string]any{"assignee": "bot"}, 400, func(t *testing.T, r response) {
+			if e := wantError(t, r, 400, kanban.CodeInvalid); e.Error.Field != "assignee" {
+				t.Fatalf("field = %q, want assignee", e.Error.Field)
+			}
+		}},
 		{"move task", "POST", fmt.Sprintf("/api/tasks/%d/move", tid), map[string]any{"status": "in_progress"}, 200, func(t *testing.T, r response) {
-			if task := wantTask(t, r.body, true); task.Status != kanban.InProgress {
-				t.Fatalf("status = %q", task.Status)
+			if task := wantTask(t, r.body, true); task.Status != kanban.InProgress || task.Assignee != kanban.AuthorAgent {
+				t.Fatalf("status, assignee = %q, %q, want in_progress, agent", task.Status, task.Assignee)
 			}
 		}},
 		{"move task with anchor", "POST", "/api/tasks/K-2/move", map[string]any{"status": "in_progress", "before_id": tid}, 200, func(t *testing.T, r response) {
 			if task := wantTask(t, r.body, true); task.Status != kanban.InProgress || task.Position != 0 {
 				t.Fatalf("status, position = %q, %d", task.Status, task.Position)
+			}
+		}},
+		{"move agent task to review", "POST", fmt.Sprintf("/api/tasks/%d/move", tid), map[string]any{"status": "in_review"}, 200, func(t *testing.T, r response) {
+			if task := wantTask(t, r.body, true); task.Status != kanban.InReview || task.Assignee != kanban.AuthorUser {
+				t.Fatalf("status, assignee = %q, %q, want in_review, user", task.Status, task.Assignee)
 			}
 		}},
 		{"set items done", "POST", "/api/checklist-items/done", map[string]any{"item_ids": []int64{items[0].ID}, "done": true}, 200, func(t *testing.T, r response) {

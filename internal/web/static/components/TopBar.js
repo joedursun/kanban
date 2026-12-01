@@ -5,6 +5,10 @@ import { Icon } from '../icons.js';
 import { useStore, navigate, setState } from '../store.js';
 
 const VIEW_NAMES = { active: 'Active', backlog: 'Backlog', all: 'All' };
+const ASSIGNEES = [['', 'Everyone'], ['user', 'Mine'], ['agent', 'Agent']];
+
+const Tab = ({ active, onClick, children }) =>
+  html`<button class=${`pill tab ${active ? 'active' : ''}`} aria-pressed=${active ? 'true' : 'false'} onClick=${onClick}>${children}</button>`;
 
 // useOutside calls fn on a mouse down outside ref while active is true.
 function useOutside(ref, active, fn) {
@@ -85,12 +89,15 @@ export function TopBar() {
   return html`<header class="topbar">
     <div class="tabs">
       ${(meta?.views || []).map(
-        (v) => html`<button key=${v} class=${`pill tab ${route.view === v ? 'active' : ''}`} onClick=${() => navigate({ view: v })}>${VIEW_NAMES[v] || v}</button>`,
+        (v) => html`<${Tab} key=${v} active=${route.view === v} onClick=${() => navigate({ view: v })}>${VIEW_NAMES[v] || v}<//>`,
       )}
       <span class="spacer" />
       <button class="pill" onClick=${() => setState({ manage: true })}>Projects and labels</button>
     </div>
     <div class="filters">
+      <div class="seg">
+        ${ASSIGNEES.map(([v, name]) => html`<${Tab} key=${v} active=${route.assignee === v} onClick=${() => navigate({ assignee: v })}>${name}<//>`)}
+      </div>
       <select class="pill" value=${route.project} onChange=${(e) => navigate({ project: e.currentTarget.value })}>
         <option value="">All projects</option>
         <option value="0">No project</option>

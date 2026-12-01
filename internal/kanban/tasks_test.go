@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,9 @@ func TestCreateTaskDefaults(t *testing.T) {
 	}
 	if first.Position != 0 {
 		t.Fatalf("position = %d, want 0", first.Position)
+	}
+	if first.Assignee != kanban.AuthorUser {
+		t.Fatalf("assignee = %q, want user", first.Assignee)
 	}
 	if !first.CreatedAt.Equal(clk.Now()) || !first.UpdatedAt.Equal(clk.Now()) {
 		t.Fatalf("created_at, updated_at = %v, %v, want %v", first.CreatedAt, first.UpdatedAt, clk.Now())
@@ -66,6 +70,7 @@ func TestCreateTaskInvalid(t *testing.T) {
 		{"unknown status", kanban.CreateTaskInput{Title: "x", Status: "nope"}, "status"},
 		{"bad link", kanban.CreateTaskInput{Title: "x", Links: []string{"not a link"}}, "links"},
 		{"empty checklist item", kanban.CreateTaskInput{Title: "x", Checklists: []kanban.ChecklistInput{{Items: []kanban.ItemInput{{Text: " "}}}}}, "items"},
+		{"unknown assignee", kanban.CreateTaskInput{Title: "x", Assignee: "bot"}, "assignee"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -75,6 +80,22 @@ func TestCreateTaskInvalid(t *testing.T) {
 	}
 	if tasks := mustList(t, s, kanban.TaskFilter{View: "all"}); len(tasks) != 0 {
 		t.Fatalf("failed creates left %d tasks", len(tasks))
+	}
+}
+
+func TestCreateTaskAssignee(t *testing.T) {
+	s := newService(t)
+	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "x", Assignee: kanban.AuthorAgent})
+	if task.Assignee != kanban.AuthorAgent {
+		t.Fatalf("assignee = %q, want agent", task.Assignee)
+	}
+	if got := mustGet(t, s, task.ID); got.Assignee != kanban.AuthorAgent || got.Status != kanban.Todo {
+		t.Fatalf("GetTask assignee, status = %q, %q, want agent, todo", got.Assignee, got.Status)
+	}
+	_, err := s.CreateTask(t.Context(), kanban.CreateTaskInput{Title: "y", Assignee: "bot"})
+	wantInvalidField(t, err, "assignee")
+	if !strings.Contains(err.Error(), "user, agent") {
+		t.Fatalf("error %q does not list the valid values user, agent", err)
 	}
 }
 
@@ -197,6 +218,29 @@ func TestUpdateTask(t *testing.T) {
 	got = update(kanban.UpdateTaskInput{Project: ptr(strconvID(proj.ID))})
 	if got.Project == nil || got.Project.Name != "Kanban" {
 		t.Fatalf("project by id = %+v", got.Project)
+	}
+
+	// Assigning changes only the assignee and updated_at.
+	before := got
+	clk.Advance(time.Minute)
+	got = update(kanban.UpdateTaskInput{Assignee: ptr(kanban.AuthorAgent)})
+	if got.Assignee != kanban.AuthorAgent || !got.UpdatedAt.Equal(clk.Now()) {
+		t.Fatalf("assignee, updated_at = %q, %v, want agent, %v", got.Assignee, got.UpdatedAt, clk.Now())
+	}
+	if got.Title != before.Title || got.Description != before.Description || got.Status != before.Status ||
+		got.Position != before.Position || got.Project == nil || got.Project.ID != proj.ID {
+		t.Fatalf("assign changed other fields: %+v, was %+v", got, before)
+	}
+	got = update(kanban.UpdateTaskInput{Title: ptr("Kept agent")})
+	if got.Assignee != kanban.AuthorAgent {
+		t.Fatalf("nil assignee changed it to %q, want agent", got.Assignee)
+	}
+	for _, bad := range []kanban.Author{"bot", ""} {
+		_, err := s.UpdateTask(t.Context(), orig.ID, kanban.UpdateTaskInput{Assignee: ptr(bad)})
+		wantInvalidField(t, err, "assignee")
+	}
+	if got := mustGet(t, s, orig.ID); got.Assignee != kanban.AuthorAgent {
+		t.Fatalf("failed update changed the assignee to %q", got.Assignee)
 	}
 }
 

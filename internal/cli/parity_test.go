@@ -24,6 +24,7 @@ const (
 	parityDescription = "with `position` renumber"
 	parityStatus      = "in_review"
 	parityProject     = "Kanban"
+	parityAssignee    = "agent"
 )
 
 var (
@@ -68,7 +69,7 @@ func viaREST(t *testing.T) []byte {
 	post("/api/projects", map[string]any{"name": parityProject}, 201)
 	return post("/api/tasks", map[string]any{
 		"title": parityTitle, "description": parityDescription, "status": parityStatus,
-		"project": parityProject, "labels": parityLabels, "links": parityLinks,
+		"project": parityProject, "labels": parityLabels, "links": parityLinks, "assignee": parityAssignee,
 	}, 201)
 }
 
@@ -101,7 +102,7 @@ func viaMCP(t *testing.T) []byte {
 	call("save_project", map[string]any{"name": parityProject})
 	res := call("create_task", map[string]any{
 		"title": parityTitle, "description": parityDescription, "status": parityStatus,
-		"project": parityProject, "labels": parityLabels, "links": parityLinks,
+		"project": parityProject, "labels": parityLabels, "links": parityLinks, "assignee": parityAssignee,
 	})
 	data, err := json.Marshal(res.StructuredContent)
 	if err != nil {
@@ -114,7 +115,7 @@ func viaCLI(t *testing.T) []byte {
 	t.Helper()
 	c := newCLI(t)
 	c.ok("project", "add", parityProject)
-	args := []string{"task", "add", parityTitle, "-d", parityDescription, "-s", parityStatus, "-p", parityProject}
+	args := []string{"task", "add", parityTitle, "-d", parityDescription, "-s", parityStatus, "-p", parityProject, "-a", parityAssignee}
 	for _, l := range parityLabels {
 		args = append(args, "-l", l)
 	}
@@ -142,6 +143,9 @@ func withoutTimes(t *testing.T, name string, data []byte) map[string]any {
 
 func TestParity(t *testing.T) {
 	rest := withoutTimes(t, "REST", viaREST(t))
+	if rest["assignee"] != parityAssignee {
+		t.Fatalf("REST task assignee = %v, want %s", rest["assignee"], parityAssignee)
+	}
 	for name, data := range map[string][]byte{"MCP": viaMCP(t), "CLI": viaCLI(t)} {
 		got := withoutTimes(t, name, data)
 		if !reflect.DeepEqual(got, rest) {

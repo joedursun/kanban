@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, listen, onApiError } from './api.js';
 import { moveInList } from './dnd.js';
+import { ACTORS } from './format.js';
 
 let state = {
   meta: null,
@@ -38,7 +39,7 @@ export function useStore(select) {
   return value;
 }
 
-// Router. The hash is "#/?view=..&project=..&label=..&q=.." or "#/task/K-12?...".
+// Router. The hash is "#/?view=..&assignee=..&project=..&label=..&q=.." or "#/task/K-12?...".
 
 function parseHash(hash) {
   const [path, qs = ''] = hash.replace(/^#/, '').split('?');
@@ -47,6 +48,7 @@ function parseHash(hash) {
   return {
     task: m ? decodeURIComponent(m[1]) : null,
     view: p.get('view') || 'active',
+    assignee: Object.hasOwn(ACTORS, p.get('assignee')) ? p.get('assignee') : '',
     project: p.get('project') || '',
     labels: p.getAll('label'),
     q: p.get('q') || '',
@@ -56,6 +58,7 @@ function parseHash(hash) {
 function formatHash(r) {
   const p = new URLSearchParams();
   if (r.view !== 'active') p.set('view', r.view);
+  if (r.assignee) p.set('assignee', r.assignee);
   if (r.project) p.set('project', r.project);
   r.labels.forEach((l) => p.append('label', l));
   if (r.q) p.set('q', r.q);
@@ -68,7 +71,7 @@ export function navigate(patch) {
   location.hash = formatHash({ ...state.route, ...patch });
 }
 
-const filterOf = (r) => ({ view: r.view, project: r.project, label: r.labels, q: r.q });
+const filterOf = (r) => ({ view: r.view, assignee: r.assignee, project: r.project, label: r.labels, q: r.q });
 const filterKey = (r) => JSON.stringify(filterOf(r));
 
 function onRoute() {
@@ -178,7 +181,7 @@ export function createTask(status, title) {
   const project = route.project && route.project !== '0' ? route.project : '';
   const names = labels.filter((l) => route.labels.includes(String(l.id))).map((l) => l.name);
   return act(async () => {
-    const task = await api.createTask({ title, status, project, labels: names });
+    const task = await api.createTask({ title, status, assignee: route.assignee, project, labels: names });
     setState((s) => ({ tasks: [...s.tasks, task] }));
   });
 }

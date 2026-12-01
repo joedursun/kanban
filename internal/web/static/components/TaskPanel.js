@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { html } from '../html.js';
 import { Icon, StatusIcon } from '../icons.js';
-import { inline, rich, shortDate } from '../format.js';
+import { ACTORS, inline, rich, shortDate } from '../format.js';
 import { useStore, closeTask, updateTask, moveTask, deleteTask, addChecklist } from '../store.js';
 import { Editable, inTextField } from './Editable.js';
 import { LabelChip, LinkChip } from './Board.js';
@@ -87,6 +87,12 @@ export function TaskPanel() {
         <span class="select-icon"><${StatusIcon} status=${task.status} /></span>
         <select value=${task.status} onChange=${(e) => moveTask(task.id, e.currentTarget.value)}>
           ${meta.statuses.map((s) => html`<option key=${s.id} value=${s.id}>${s.name}</option>`)}
+        </select>
+      <//>
+      <${Field} name="Assignee">
+        <span class="select-icon"><${Icon} name=${task.assignee} size=${14} /></span>
+        <select value=${task.assignee} onChange=${(e) => updateTask(task, { assignee: e.currentTarget.value })}>
+          ${Object.entries(ACTORS).map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}
         </select>
       <//>
       <${Field} name="Project">

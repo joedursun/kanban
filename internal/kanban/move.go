@@ -6,6 +6,9 @@ import (
 	"database/sql"
 )
 
+// setAssignee sets assignee to the second argument when the first argument is true.
+const setAssignee = "assignee = CASE WHEN ? THEN ? ELSE assignee END"
+
 // MoveTask changes the status of a task, its position in the column, or both.
 func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, error) {
 	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
@@ -20,6 +23,8 @@ func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, e
 		if err := checkStatus(to); err != nil {
 			return 0, err
 		}
+		// A status change into blocked, in_review or done assigns the task to the user.
+		handBack := to != from && (to == Blocked || to == InReview || to == Done)
 		now := s.stamp()
 		if to == Done {
 			if in.BeforeID != nil || in.AfterID != nil {
@@ -31,8 +36,8 @@ func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, e
 			if err := closeGap(ctx, tx, from, pos); err != nil {
 				return 0, err
 			}
-			_, err := tx.ExecContext(ctx, "UPDATE tasks SET status = ?, position = 0, completed_at = ?, updated_at = ? WHERE id = ?",
-				Done, completed, now, id)
+			_, err := tx.ExecContext(ctx, "UPDATE tasks SET status = ?, position = 0, completed_at = ?, updated_at = ?, "+setAssignee+" WHERE id = ?",
+				Done, completed, now, handBack, AuthorUser, id)
 			return id, err
 		}
 
@@ -69,8 +74,8 @@ func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, e
 			to, target, id); err != nil {
 			return 0, err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE tasks SET status = ?, position = ?, completed_at = NULL, updated_at = ? WHERE id = ?",
-			to, target, now, id)
+		_, err = tx.ExecContext(ctx, "UPDATE tasks SET status = ?, position = ?, completed_at = NULL, updated_at = ?, "+setAssignee+" WHERE id = ?",
+			to, target, now, handBack, AuthorUser, id)
 		return id, err
 	})
 }
