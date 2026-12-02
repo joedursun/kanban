@@ -11,10 +11,15 @@ import (
 // handlerFunc returns the response body, or nil for 204 No Content.
 type handlerFunc func(r *http.Request) (any, error)
 
-// handle limits the body size, calls fn, and writes the result with status.
+// handle is handleLimit with the JSON body limit.
 func (s *Server) handle(status int, fn handlerFunc) http.Handler {
+	return s.handleLimit(status, maxBody, fn)
+}
+
+// handleLimit limits the body to limit bytes, calls fn, and writes the result with status.
+func (s *Server) handleLimit(status int, limit int64, fn handlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		v, err := fn(r)
 		switch {
 		case err != nil:
@@ -31,13 +36,18 @@ type idFunc func(ctx context.Context, r *http.Request, id int64) (any, error)
 
 // withID parses the {id} path value with parse and calls fn.
 func (s *Server) withID(status int, parse func(string) (int64, error), fn idFunc) http.Handler {
-	return s.handle(status, func(r *http.Request) (any, error) {
+	return s.handle(status, idHandler(parse, fn))
+}
+
+// idHandler returns a handlerFunc that parses the {id} path value with parse and calls fn.
+func idHandler(parse func(string) (int64, error), fn idFunc) handlerFunc {
+	return func(r *http.Request) (any, error) {
 		id, err := parse(r.PathValue("id"))
 		if err != nil {
 			return nil, err
 		}
 		return fn(r.Context(), r, id)
-	})
+	}
 }
 
 func (s *Server) task(status int, fn idFunc) http.Handler {
@@ -63,12 +73,13 @@ type meta struct {
 	Limits    limits              `json:"limits"`
 }
 
-// limits are the length and count limits of projects and notes, so the web UI does not repeat them.
+// limits are the limits of projects, notes and attachments, so the web UI does not repeat them.
 type limits struct {
 	ProjectDescription int `json:"project_description"`
 	NoteTitle          int `json:"note_title"`
 	NoteBody           int `json:"note_body"`
 	PinnedNotes        int `json:"pinned_notes"`
+	Attachment         int `json:"attachment"` // bytes
 }
 
 type commentEditInput struct {
@@ -108,7 +119,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	svc := s.svc
 	mux.Handle("GET /api/meta", s.handle(http.StatusOK, func(*http.Request) (any, error) {
 		return meta{Version: kanban.Version, KeyPrefix: kanban.KeyPrefix, Statuses: kanban.StatusList(), Views: kanban.Views,
-			Palette: kanban.Palette, Limits: limits{kanban.ProjectDescriptionMax, kanban.NoteTitleMax, kanban.NoteBodyMax, kanban.PinnedNotesMax}}, nil
+			Palette: kanban.Palette, Limits: limits{kanban.ProjectDescriptionMax, kanban.NoteTitleMax, kanban.NoteBodyMax,
+				kanban.PinnedNotesMax, kanban.AttachmentMax}}, nil
 	}))
 	mux.HandleFunc("GET /api/events", s.events)
 
@@ -138,6 +150,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 		// CommentInput has no JSON author, so a body with "author" fails and the author is always user.
 		return body(r, func(in kanban.CommentInput) (kanban.Task, error) { return svc.AddComment(ctx, id, in) })
 	}))
+
+	mux.Handle("POST /api/tasks/{id}/attachments", s.handleLimit(http.StatusCreated, kanban.AttachmentMax, idHandler(kanban.ParseTaskRef, s.upload)))
+	mux.HandleFunc("GET /api/attachments/{id}", s.serveAttachment)
 
 	mux.Handle("PUT /api/checklists/{id}", s.byID(http.StatusOK, func(ctx context.Context, r *http.Request, id int64) (any, error) {
 		return body(r, func(in kanban.ChecklistUpdate) (kanban.Task, error) { return svc.SaveChecklist(ctx, id, in) })

@@ -2,11 +2,14 @@
 // draft, so a refetch does not replace text that the user is typing.
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { html } from '../html.js';
+import { useAttach } from '../attach.js';
 
-// useFocus returns a ref that focuses its element on mount.
-export function useFocus() {
+// useFocus returns a ref that focuses its element on mount when on is true.
+export function useFocus(on = true) {
   const ref = useRef();
-  useEffect(() => ref.current?.focus(), []);
+  useEffect(() => {
+    if (on) ref.current?.focus();
+  }, []);
   return ref;
 }
 
@@ -17,29 +20,71 @@ export const inTextField = (e) => e.target.matches?.('input:not([type=checkbox])
 // Enter saves (Cmd or Ctrl+Enter when multiline), blur saves, and Escape cancels.
 // Empty text is not saved unless allowEmpty is set. rows is the textarea height when multiline.
 // maxLength limits the text length of the input or textarea.
-export function Editable({ value, onSave, multiline, rows = 6, allowEmpty, maxLength, placeholder = '', render, class: cls = '' }) {
+// attach is a task key. With it, a file drop or paste uploads the file and starts the edit.
+// A save during an upload waits for the last upload, so no placeholder text is saved.
+export function Editable({ value, onSave, multiline, rows = 6, allowEmpty, maxLength, placeholder = '', render, attach, class: cls = '' }) {
   const [draft, setDraft] = useState(null);
   const ref = useRef();
-  const editing = useRef(false);
+  // session is the edit in progress: its latest text, and value and onSave from its start.
+  // A save after an unmount uses it, so the save goes to the task that the edit started on.
+  const session = useRef(null);
+  const saveAfter = useRef(false);
+  const atEnd = useRef(false);
+  const put = (text) => {
+    session.current.text = text;
+    setDraft(text);
+  };
+  const uploads = useAttach({
+    taskKey: attach,
+    ref,
+    setText: (fn) => session.current && put(fn(session.current.text)),
+    onStart: () => session.current || begin(true),
+  });
+  const attachProps = attach ? uploads.props : {};
 
+  // A click selects all text. An edit that a drop or paste starts puts the cursor at the end.
   useEffect(() => {
-    if (draft !== null && document.activeElement !== ref.current) {
-      ref.current.focus();
-      ref.current.select?.();
+    const el = ref.current;
+    if (draft !== null && document.activeElement !== el) {
+      el.focus();
+      if (atEnd.current) el.setSelectionRange(el.value.length, el.value.length);
+      else el.select?.();
     }
   }, [draft !== null]);
 
-  const begin = () => {
-    editing.current = true;
+  const begin = (end = false) => {
+    atEnd.current = end;
+    session.current = { value, onSave, text: value };
     setDraft(value);
   };
-  const end = (save) => {
-    if (!editing.current) return;
-    editing.current = false;
-    const text = multiline ? draft : draft.trim();
-    setDraft(null);
-    if (save && text !== value && (allowEmpty || text.trim())) onSave(text);
+  // save calls onSave of session s when its text changed.
+  const save = (s) => {
+    const text = multiline ? s.text : s.text.trim();
+    if (text !== s.value && (allowEmpty || text.trim())) s.onSave(text);
   };
+  const end = (ok) => {
+    const s = session.current;
+    if (!s) return;
+    if (ok && uploads.pending) {
+      saveAfter.current = true;
+      return;
+    }
+    session.current = null;
+    saveAfter.current = false;
+    setDraft(null);
+    if (ok) save(s);
+  };
+  useEffect(() => {
+    if (!uploads.pending && saveAfter.current) end(true);
+  }, [uploads.pending]);
+  // An unmount during a waiting save, such as a close of the panel, saves after the uploads end.
+  useEffect(
+    () => () => {
+      const s = session.current;
+      if (s && saveAfter.current) uploads.idle().then(() => save(s));
+    },
+    [],
+  );
   const onKeyDown = (e) => {
     e.stopPropagation();
     if (e.key === 'Escape') end(false);
@@ -51,10 +96,19 @@ export function Editable({ value, onSave, multiline, rows = 6, allowEmpty, maxLe
 
   if (draft === null) {
     const empty = !value;
-    return html`<div class=${`editable ${cls} ${empty ? 'placeholder' : ''}`} tabindex="0" onClick=${begin}
+    return html`<div class=${`editable ${cls} ${empty ? 'placeholder' : ''}`} tabindex="0" onClick=${() => begin()} ...${attachProps}
       onKeyDown=${(e) => e.key === 'Enter' && (e.preventDefault(), begin())}>${empty ? placeholder : render ? render(value) : value}</div>`;
   }
-  const props = { ref, class: `editing ${cls}`, value: draft, onInput: (e) => setDraft(e.currentTarget.value), onBlur: () => end(true), onKeyDown };
+  const props = {
+    ...attachProps,
+    ref,
+    class: `editing ${cls}`,
+    value: draft,
+    onInput: (e) => put(e.currentTarget.value),
+    onFocus: () => (saveAfter.current = false),
+    onBlur: () => end(true),
+    onKeyDown,
+  };
   if (maxLength) props.maxLength = maxLength;
   return multiline ? html`<textarea rows=${rows} ...${props} />` : html`<input ...${props} />`;
 }

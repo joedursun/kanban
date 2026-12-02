@@ -185,7 +185,7 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		})
 
 	addTool(srv, "get_task", true,
-		"Read one task with its description, links, all checklists, and comments. `comments` is a list of threads, oldest first. Each thread has `replies`, and each comment has `author` (`user` or `agent`). Each checklist has `ordered` and `next_item_id`. Each item has `id`, `done`, and `blocked`. Call this before you edit a task or its checklists. For a task with a project, `project_context` has the project `description`, `pinned_notes` in full, and `other_notes` with the `id` and `title` of each other note. A note title states a fact. Call list_project_notes with `ids` to read the other notes that apply to your work.",
+		"Read one task with its description, links, all checklists, and comments. `comments` is a list of threads, oldest first. Each thread has `replies`, and each comment has `author` (`user` or `agent`). Each checklist has `ordered` and `next_item_id`. Each item has `id`, `done`, and `blocked`. Call this before you edit a task or its checklists. For a task with a project, `project_context` has the project `description`, `pinned_notes` in full, and `other_notes` with the `id` and `title` of each other note. A note title states a fact. Call list_project_notes with `ids` to read the other notes that apply to your work. A `[name](/api/attachments/N)` reference in the text is a file that the user attached.",
 		func(ctx context.Context, in taskRefIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) { return svc.GetTask(ctx, id) })
 		})
@@ -267,7 +267,7 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		})
 
 	addTool(srv, "add_comment", false,
-		"Add a comment to a task as the agent. To reply, give `reply_to` with the id of a comment from get_task. A reply to a reply joins the same thread. Use comments for notes to the user, such as progress, questions, or the reason for a change. You cannot edit or delete comments.",
+		"Add a comment to a task as the agent. To reply, give `reply_to` with the id of a comment from get_task. A reply to a reply joins the same thread. Use comments for notes to the user, such as progress, questions, or the reason for a change. You cannot edit or delete comments. A `[name](/api/attachments/N)` reference in a comment is a file that the user attached.",
 		func(ctx context.Context, in addCommentIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) {
 				return svc.AddComment(ctx, id, kanban.CommentInput{Body: in.Body, ParentID: in.ReplyTo, Author: kanban.AuthorAgent})

@@ -824,6 +824,67 @@ func TestOpenUpgradesSeededV1(t *testing.T) {
 	}
 }
 
+// migrationsThrough returns the real migration files with a number of at most n.
+func migrationsThrough(t *testing.T, n int) fstest.MapFS {
+	t.Helper()
+	fsys := realMigrations(t)
+	for name := range fsys {
+		if v, err := migrationNumber(name); err != nil || v > n {
+			delete(fsys, name)
+		}
+	}
+	return fsys
+}
+
+// The real Open upgrades a version 4 database and adds the attachments table.
+func TestUpgradeV4AddsAttachments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	want := seedV1(t, path)
+	v4 := openFS(t, path, migrationsThrough(t, 4))
+	if v := userVersion(t, v4.db); v != 4 {
+		t.Fatalf("user_version = %d, want 4", v)
+	}
+	if tableExists(t, v4.db, "attachments") {
+		t.Fatal("attachments exists at version 4")
+	}
+	want["project_notes"] = dumpTable(t, v4.db, "project_notes", "*")
+	if err := v4.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s := openInternal(t, path)
+	if v := userVersion(t, s.db); v != latestMigration(t) {
+		t.Fatalf("user_version = %d, want %d", v, latestMigration(t))
+	}
+	wantSameRows(t, s.db, want)
+	wantSeededTasks(t, s)
+	if !tableExists(t, s.db, "attachments") || len(dumpTable(t, s.db, "attachments", "*").rows) != 0 {
+		t.Fatal("attachments is missing or not empty")
+	}
+	var n int
+	if err := s.db.QueryRowContext(t.Context(), "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'attachments_task'").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("index attachments_task count = %d, %v, want 1", n, err)
+	}
+	if got := backups(t, path, "v4-*"); len(got) != 1 {
+		t.Fatalf("v4 backups = %v, want one", got)
+	}
+
+	// A seeded task takes an attachment, and DeleteTask removes it.
+	a, err := s.AddAttachment(t.Context(), 1, "a.txt", []byte("hello"))
+	if err != nil {
+		t.Fatalf("AddAttachment on a seeded task: %v", err)
+	}
+	if _, data, err := s.GetAttachment(t.Context(), a.ID); err != nil || string(data) != "hello" {
+		t.Fatalf("GetAttachment = %q, %v", data, err)
+	}
+	if err := s.DeleteTask(t.Context(), 1); err != nil {
+		t.Fatalf("DeleteTask: %v", err)
+	}
+	if got := dumpTable(t, s.db, "attachments", "id").rows; len(got) != 0 {
+		t.Fatalf("attachments after DeleteTask = %v, want none", got)
+	}
+}
+
 // DeleteTask removes the comments of the task through the foreign key cascade.
 func TestDeleteTaskRemovesComments(t *testing.T) {
 	s := openInternal(t, filepath.Join(t.TempDir(), "k.db"))

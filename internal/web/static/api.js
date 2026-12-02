@@ -9,7 +9,10 @@ export function onApiError(fn) {
 
 async function request(method, path, body) {
   const opts = { method, headers: {} };
-  if (body !== undefined) {
+  // A Blob, such as a File, goes as the raw body.
+  if (body instanceof Blob) {
+    opts.body = body;
+  } else if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
@@ -65,6 +68,7 @@ export const api = {
   addComment: (key, body) => request('POST', `/tasks/${key}/comments`, body),
   editComment: (id, body) => request('PATCH', `/comments/${id}`, body),
   deleteComment: (id) => request('DELETE', `/comments/${id}`),
+  uploadAttachment: (key, file) => request('POST', `/tasks/${key}/attachments` + query({ name: file.name }), file),
   projects: () => request('GET', '/projects'),
   labels: () => request('GET', '/labels'),
   project: entity('/projects'),

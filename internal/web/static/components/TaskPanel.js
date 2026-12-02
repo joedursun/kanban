@@ -80,7 +80,7 @@ export function TaskPanel() {
       <button class="icon-btn" title="Close (Esc)" onClick=${closeTask}><${Icon} name="x" size=${14} /></button>
     </div>
     <${Editable} class="panel-title" value=${task.title} render=${inline} onSave=${(title) => updateTask(task, { title })} />
-    <${Editable} class="description" multiline allowEmpty value=${task.description} placeholder="Add a description..."
+    <${Editable} class="description" multiline allowEmpty attach=${task.key} value=${task.description} placeholder="Add a description..."
       render=${rich} onSave=${(description) => updateTask(task, { description })} />
     <div class="fields">
       <${Field} name="Status">

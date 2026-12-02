@@ -16,7 +16,10 @@ const maxBody = 1 << 20
 
 const codeForbidden = "forbidden"
 
-var errTooLarge = &kanban.Error{Code: kanban.CodeInvalid, Message: "request body is larger than 1 MB"}
+var (
+	errTooLarge     = &kanban.Error{Code: kanban.CodeInvalid, Message: "request body is larger than 1 MB"}
+	errFileTooLarge = &kanban.Error{Code: kanban.CodeInvalid, Field: "file", Message: fmt.Sprintf("file is larger than %d MB", kanban.AttachmentMax>>20)}
+)
 
 var statusOf = map[string]int{
 	kanban.CodeInvalid:  http.StatusBadRequest,
@@ -89,7 +92,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	status, ok := statusOf[e.Code]
-	if e == errTooLarge {
+	if e == errTooLarge || e == errFileTooLarge {
 		status = http.StatusRequestEntityTooLarge
 	} else if !ok {
 		status = http.StatusInternalServerError

@@ -1,5 +1,6 @@
-// Text and date formatting. Only inline code spans and URLs render, not Markdown.
+// Text and date formatting. Only inline code spans, URLs and attachment references render, not Markdown.
 import { html } from './html.js';
+import { Icon } from './icons.js';
 
 // ACTORS maps an author or assignee id to its display name.
 export const ACTORS = { user: 'You', agent: 'Agent' };
@@ -13,12 +14,33 @@ function links(text) {
   );
 }
 
-// inline renders `code` spans in monospace. With autolink, URLs outside code become links.
-export function inline(text, autolink = false) {
-  return text.split(/`([^`\n]+)`/g).map((part, i) => (i % 2 ? html`<code>${part}</code>` : autolink ? links(part) : part));
+// ATT_RE matches ![name](/api/attachments/N) for an image and [name](/api/attachments/N) for a file.
+const ATT_RE = /(!?)\[([^\]\n]*)\]\(\/api\/attachments\/(\d+)\)/g;
+
+function attachment(image, name, id) {
+  const url = `/api/attachments/${id}`;
+  return image
+    ? html`<a href=${url} target="_blank" rel="noopener" onClick=${stop}><img class="attachment-img" src=${url} alt=${name} loading="lazy" /></a>`
+    : html`<a class="attachment-link" href=${url} target="_blank" rel="noopener" onClick=${stop}><${Icon} name="file" />${name}</a>`;
 }
 
-// rich renders text with line breaks, code spans, and links.
+// refs renders attachment references and links. split gives text and the three groups of each match.
+function refs(text) {
+  const parts = text.split(ATT_RE);
+  const out = [];
+  for (let i = 0; i < parts.length; i += 4) {
+    out.push(links(parts[i]));
+    if (i + 3 < parts.length) out.push(attachment(parts[i + 1], parts[i + 2], parts[i + 3]));
+  }
+  return out;
+}
+
+// inline renders `code` spans in monospace. With autolink, attachment references and URLs outside code render too.
+export function inline(text, autolink = false) {
+  return text.split(/`([^`\n]+)`/g).map((part, i) => (i % 2 ? html`<code>${part}</code>` : autolink ? refs(part) : part));
+}
+
+// rich renders text with line breaks, code spans, attachments, and links.
 export function rich(text) {
   return text.split('\n').map((line, i) => html`${i ? html`<br />` : ''}${inline(line, true)}`);
 }

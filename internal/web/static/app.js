@@ -2,6 +2,7 @@
 import { render } from 'preact';
 import { html } from './html.js';
 import { useStore, start } from './store.js';
+import { hasFiles } from './attach.js';
 import { TopBar } from './components/TopBar.js';
 import { Board } from './components/Board.js';
 import { TaskPanel } from './components/TaskPanel.js';
@@ -15,6 +16,9 @@ function App() {
   const projectPanel = useStore((s) => s.projectPanel);
   return html`<${TopBar} /><${Board} />${task && html`<${TaskPanel} />`}${manage && html`<${Manage} />`}${projectPanel && html`<${ProjectPanel} />`}<${Toast} />`;
 }
+
+// A file dropped outside a drop target does not open in the page.
+for (const type of ['dragover', 'drop']) window.addEventListener(type, (e) => hasFiles(e) && e.preventDefault());
 
 render(html`<${App} />`, document.getElementById('app'));
 start();

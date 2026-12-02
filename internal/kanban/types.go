@@ -290,3 +290,14 @@ type LabelInput struct {
 	Name  string `json:"name"`
 	Color string `json:"color"`
 }
+
+// Attachment is a file that the user attached to a task. URL is the path that serves the bytes.
+type Attachment struct {
+	ID          int64     `json:"id"`
+	TaskID      int64     `json:"task_id"`
+	Name        string    `json:"name"`
+	ContentType string    `json:"content_type"`
+	Size        int64     `json:"size"`
+	URL         string    `json:"url"`
+	CreatedAt   time.Time `json:"created_at"`
+}
