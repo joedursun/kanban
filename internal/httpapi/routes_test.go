@@ -98,6 +98,7 @@ func TestRoutes(t *testing.T) {
 	f := newFixture(t)
 	tid := f.task.ID
 	items := f.list.Items
+	notes := fmt.Sprintf("/api/projects/%d/notes", f.project.ID)
 
 	tests := []struct {
 		name   string
@@ -108,24 +109,33 @@ func TestRoutes(t *testing.T) {
 		check  func(t *testing.T, r response)
 	}{
 		{"meta", "GET", "/api/meta", nil, 200, func(t *testing.T, r response) {
-			wantKeys(t, object(t, r.body), "version", "key_prefix", "statuses", "views", "palette")
+			wantKeys(t, object(t, r.body), "version", "key_prefix", "statuses", "views", "palette", "limits")
+			wantKeys(t, object(t, r.body)["limits"].(map[string]any), "project_description", "note_title", "note_body", "pinned_notes")
+			type limits struct {
+				ProjectDescription int `json:"project_description"`
+				NoteTitle          int `json:"note_title"`
+				NoteBody           int `json:"note_body"`
+				PinnedNotes        int `json:"pinned_notes"`
+			}
 			meta := decodeStrict[struct {
 				Version   string              `json:"version"`
 				KeyPrefix string              `json:"key_prefix"`
 				Statuses  []kanban.StatusInfo `json:"statuses"`
 				Views     []string            `json:"views"`
 				Palette   []string            `json:"palette"`
+				Limits    limits              `json:"limits"`
 			}](t, r.body)
+			want := limits{kanban.ProjectDescriptionMax, kanban.NoteTitleMax, kanban.NoteBodyMax, kanban.PinnedNotesMax}
 			if meta.Version != kanban.Version || meta.KeyPrefix != "K" ||
 				!slices.Equal(meta.Statuses, kanban.StatusList()) || !slices.Equal(meta.Views, kanban.Views) ||
-				!slices.Equal(meta.Palette, kanban.Palette) {
+				!slices.Equal(meta.Palette, kanban.Palette) || meta.Limits != want {
 				t.Fatalf("meta = %+v", meta)
 			}
 		}},
-		{"create project", "POST", "/api/projects", map[string]any{"name": "Second", "color": "#112233"}, 201, func(t *testing.T, r response) {
-			wantKeys(t, object(t, r.body), "id", "name", "color", "open_tasks")
+		{"create project", "POST", "/api/projects", map[string]any{"name": "Second", "color": "#112233", "description": "scope"}, 201, func(t *testing.T, r response) {
+			wantKeys(t, object(t, r.body), projectKeys...)
 			p := decodeStrict[kanban.Project](t, r.body)
-			if p.Name != "Second" || p.Color != "#112233" || p.ID == 0 {
+			if p.Name != "Second" || p.Color != "#112233" || p.Description != "scope" || p.ID == 0 {
 				t.Fatalf("project = %+v", p)
 			}
 		}},
@@ -134,14 +144,64 @@ func TestRoutes(t *testing.T) {
 			got := decodeStrict[struct {
 				Projects []kanban.Project `json:"projects"`
 			}](t, r.body)
-			if len(got.Projects) != 2 || got.Projects[0].Name != "Kanban" || got.Projects[0].OpenTasks != 1 {
+			if len(got.Projects) != 2 || got.Projects[0].Name != "Kanban" || got.Projects[0].OpenTasks != 1 || got.Projects[1].Description != "scope" {
 				t.Fatalf("projects = %+v", got.Projects)
+			}
+			for _, p := range object(t, r.body)["projects"].([]any) {
+				wantKeys(t, p.(map[string]any), projectKeys...)
 			}
 		}},
 		{"patch project", "PATCH", fmt.Sprintf("/api/projects/%d", f.project.ID), map[string]any{"color": "#000000"}, 200, func(t *testing.T, r response) {
 			p := decodeStrict[kanban.Project](t, r.body)
 			if p.Name != "Kanban" || p.Color != "#000000" {
 				t.Fatalf("project = %+v, want name kept and color changed", p)
+			}
+		}},
+		{"patch project description", "PATCH", fmt.Sprintf("/api/projects/%d", f.project.ID), map[string]any{"description": "Why the board exists"}, 200, func(t *testing.T, r response) {
+			wantKeys(t, object(t, r.body), projectKeys...)
+			p := decodeStrict[kanban.Project](t, r.body)
+			if p.Name != "Kanban" || p.Color != "#000000" || p.Description != "Why the board exists" {
+				t.Fatalf("project = %+v, want only the description changed", p)
+			}
+		}},
+		// The project_notes table is new, so the first note has id 1 and the second has id 2.
+		{"create pinned note", "POST", notes, map[string]any{"title": "  Postgres 15 is the minimum  ", "body": "source https://example.com/db", "pinned": true}, 201, func(t *testing.T, r response) {
+			wantKeys(t, object(t, r.body), noteKeys...)
+			n := decodeStrict[kanban.Note](t, r.body)
+			if n.ID != 1 || n.ProjectID != f.project.ID || n.Title != "Postgres 15 is the minimum" || !n.Pinned || n.CreatedAt.IsZero() {
+				t.Fatalf("note = %+v", n)
+			}
+		}},
+		{"create note", "POST", notes, map[string]any{"title": "Deploy through the blue pipeline", "body": "postgres migrations run first"}, 201, func(t *testing.T, r response) {
+			if n := decodeStrict[kanban.Note](t, r.body); n.ID != 2 || n.Pinned {
+				t.Fatalf("note = %+v", n)
+			}
+		}},
+		{"list notes", "GET", notes, nil, 200, func(t *testing.T, r response) {
+			if got := wantNoteList(t, r.body); !slices.Equal(got, []int64{1, 2}) {
+				t.Fatalf("notes = %v, want [1 2]", got)
+			}
+		}},
+		{"list notes by query", "GET", notes + "?q=deploy+postgres", nil, 200, func(t *testing.T, r response) {
+			if got := wantNoteList(t, r.body); !slices.Equal(got, []int64{2, 1}) {
+				t.Fatalf("notes = %v, want [2 1]", got)
+			}
+		}},
+		{"list notes by ids", "GET", notes + "?id=2&id=1", nil, 200, func(t *testing.T, r response) {
+			if got := wantNoteList(t, r.body); !slices.Equal(got, []int64{1, 2}) {
+				t.Fatalf("notes = %v, want [1 2]", got)
+			}
+		}},
+		{"list notes no match", "GET", notes + "?q=kubernetes", nil, 200, func(t *testing.T, r response) {
+			if got := wantNoteList(t, r.body); len(got) != 0 {
+				t.Fatalf("notes = %v, want none", got)
+			}
+		}},
+		{"patch note", "PATCH", "/api/notes/2", map[string]any{"title": "Deploy through the green pipeline"}, 200, func(t *testing.T, r response) {
+			wantKeys(t, object(t, r.body), noteKeys...)
+			n := decodeStrict[kanban.Note](t, r.body)
+			if n.ID != 2 || n.Title != "Deploy through the green pipeline" || n.Body != "postgres migrations run first" || n.Pinned {
+				t.Fatalf("note = %+v, want only the title changed", n)
 			}
 		}},
 		{"create label", "POST", "/api/labels", map[string]any{"name": "frontend"}, 201, func(t *testing.T, r response) {
@@ -197,9 +257,17 @@ func TestRoutes(t *testing.T) {
 			}
 		}},
 		{"get task", "GET", fmt.Sprintf("/api/tasks/%d", tid), nil, 200, func(t *testing.T, r response) {
-			task := wantTask(t, r.body, true)
+			task := wantTaskWithProject(t, r.body)
 			if task.ID != tid || len(task.Checklists) != 1 || task.Project == nil || task.Project.Name != "Kanban" {
 				t.Fatalf("task = %+v", task)
+			}
+			pc := task.ProjectContext
+			if pc.Description != "Why the board exists" || len(pc.PinnedNotes) != 1 || pc.PinnedNotes[0].ID != 1 ||
+				pc.PinnedNotes[0].Body != "source https://example.com/db" {
+				t.Fatalf("project_context = %+v", pc)
+			}
+			if want := []kanban.NoteRef{{ID: 2, Title: "Deploy through the green pipeline"}}; !slices.Equal(pc.OtherNotes, want) {
+				t.Fatalf("other_notes = %+v, want %+v", pc.OtherNotes, want)
 			}
 		}},
 		{"patch task", "PATCH", fmt.Sprintf("/api/tasks/K-%d", tid), map[string]any{"title": "Renamed"}, 200, func(t *testing.T, r response) {
@@ -314,6 +382,7 @@ func TestRoutes(t *testing.T) {
 				t.Fatalf("comments, count = %+v, %d, want none", task.Comments, task.CommentCount)
 			}
 		}},
+		{"delete note", "DELETE", "/api/notes/2", nil, 204, nil},
 		{"delete task", "DELETE", "/api/tasks/K-2", nil, 204, nil},
 		{"delete project", "DELETE", fmt.Sprintf("/api/projects/%d", f.project.ID), nil, 204, nil},
 		{"delete label", "DELETE", fmt.Sprintf("/api/labels/%d", f.label.ID), nil, 204, nil},
@@ -333,6 +402,7 @@ func TestRoutes(t *testing.T) {
 
 	// The deletes took effect.
 	wantError(t, f.do("GET", "/api/tasks/K-2", nil), 404, kanban.CodeNotFound)
+	wantError(t, f.do("PATCH", "/api/notes/2", map[string]any{"title": "x"}), 404, kanban.CodeNotFound)
 	if _, err := f.svc.FindProject(t.Context(), "Kanban"); kanban.CodeOf(err) != kanban.CodeNotFound {
 		t.Fatalf("project still exists: %v", err)
 	}
@@ -354,16 +424,25 @@ func TestTaskRefForms(t *testing.T) {
 
 func TestPatchAbsentKeysDoNotChange(t *testing.T) {
 	f := newFixture(t)
-	before := wantTask(t, f.do("GET", "/api/tasks/K-1", nil).want(t, 200).body, true)
+	before := wantTaskWithProject(t, f.do("GET", "/api/tasks/K-1", nil).want(t, 200).body)
 	after := wantTask(t, f.do("PATCH", "/api/tasks/K-1", map[string]any{"description": "new"}).want(t, 200).body, true)
 	if after.Description != "new" {
 		t.Fatalf("description = %q", after.Description)
 	}
-	after.Description, after.UpdatedAt = before.Description, before.UpdatedAt
+	// Only GET has the project block.
+	after.Description, after.UpdatedAt, after.ProjectContext = before.Description, before.UpdatedAt, before.ProjectContext
 	a, _ := json.Marshal(before)
 	b, _ := json.Marshal(after)
 	if string(a) != string(b) {
 		t.Fatalf("PATCH changed absent fields:\nbefore %s\nafter  %s", a, b)
+	}
+
+	// A project patch with only a color keeps the description.
+	path := fmt.Sprintf("/api/projects/%d", f.project.ID)
+	f.do("PATCH", path, map[string]any{"description": "scope"}).want(t, 200)
+	p := decodeStrict[kanban.Project](t, f.do("PATCH", path, map[string]any{"color": "#000000"}).want(t, 200).body)
+	if p.Name != "Kanban" || p.Color != "#000000" || p.Description != "scope" {
+		t.Fatalf("project = %+v, want description kept", p)
 	}
 }
 

@@ -84,10 +84,55 @@ type ProjectRef struct {
 }
 
 type Project struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Color     string `json:"color"`
-	OpenTasks int    `json:"open_tasks"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Description string `json:"description"`
+	OpenTasks   int    `json:"open_tasks"`
+}
+
+const (
+	ProjectDescriptionMax = 2000 // characters
+	NoteTitleMax          = 80   // characters
+	NoteBodyMax           = 500  // characters
+	PinnedNotesMax        = 10   // pinned notes per project
+	NoteSearchMax         = 10   // notes that a query returns
+)
+
+// Note is one fact that many tasks of a project use.
+type Note struct {
+	ID        int64     `json:"id"`
+	ProjectID int64     `json:"project_id"`
+	Title     string    `json:"title"`
+	Body      string    `json:"body"`
+	Pinned    bool      `json:"pinned"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type NoteRef struct {
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+}
+
+// ProjectContext is the project block of GetTask.
+type ProjectContext struct {
+	Description string    `json:"description"`
+	PinnedNotes []Note    `json:"pinned_notes"` // never nil
+	OtherNotes  []NoteRef `json:"other_notes"`  // never nil
+}
+
+// NoteInput fields that are nil keep the stored value. On create, nil is the zero value.
+type NoteInput struct {
+	Title  *string `json:"title"`
+	Body   *string `json:"body"`
+	Pinned *bool   `json:"pinned"`
+}
+
+// NoteFilter selects notes. An empty filter selects all notes of the project.
+type NoteFilter struct {
+	Query string  // words; see ListNotes
+	IDs   []int64 // exact notes of the project
 }
 
 type Label struct {
@@ -131,23 +176,24 @@ type Checklist struct {
 }
 
 type Task struct {
-	ID                int64       `json:"id"`
-	Key               string      `json:"key"`
-	Title             string      `json:"title"`
-	Description       string      `json:"description"`
-	Status            Status      `json:"status"`
-	Assignee          Author      `json:"assignee"`
-	Position          int         `json:"position"`
-	Project           *ProjectRef `json:"project"`
-	Labels            []Label     `json:"labels"` // never nil, sorted by name
-	Links             []Link      `json:"links"`  // never nil, stored order
-	ChecklistProgress Progress    `json:"checklist_progress"`
-	CommentCount      int         `json:"comment_count"` // comments plus replies
-	CreatedAt         time.Time   `json:"created_at"`
-	UpdatedAt         time.Time   `json:"updated_at"`
-	CompletedAt       *time.Time  `json:"completed_at"`
-	Checklists        []Checklist `json:"checklists,omitzero"` // nil in ListTasks, non-nil elsewhere
-	Comments          []Thread    `json:"comments,omitzero"`   // nil in ListTasks, non-nil elsewhere
+	ID                int64           `json:"id"`
+	Key               string          `json:"key"`
+	Title             string          `json:"title"`
+	Description       string          `json:"description"`
+	Status            Status          `json:"status"`
+	Assignee          Author          `json:"assignee"`
+	Position          int             `json:"position"`
+	Project           *ProjectRef     `json:"project"`
+	Labels            []Label         `json:"labels"` // never nil, sorted by name
+	Links             []Link          `json:"links"`  // never nil, stored order
+	ChecklistProgress Progress        `json:"checklist_progress"`
+	CommentCount      int             `json:"comment_count"` // comments plus replies
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	CompletedAt       *time.Time      `json:"completed_at"`
+	Checklists        []Checklist     `json:"checklists,omitzero"`      // nil in ListTasks, non-nil elsewhere
+	Comments          []Thread        `json:"comments,omitzero"`        // nil in ListTasks, non-nil elsewhere
+	ProjectContext    *ProjectContext `json:"project_context,omitzero"` // set only by GetTask, for a task with a project
 }
 
 // Author is the user or the agent. It is the writer of a comment and the assignee of a task.
@@ -233,9 +279,10 @@ type MoveInput struct {
 }
 
 type ProjectInput struct {
-	ID    int64  `json:"-"`
-	Name  string `json:"name"`
-	Color string `json:"color"`
+	ID          int64   `json:"-"`
+	Name        string  `json:"name"`
+	Color       string  `json:"color"`
+	Description *string `json:"description"` // nil keeps the stored value
 }
 
 type LabelInput struct {

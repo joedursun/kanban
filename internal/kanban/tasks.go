@@ -105,11 +105,14 @@ func (s *Service) filterSQL(ctx context.Context, tx *sql.Tx, f TaskFilter) (stri
 	return strings.Join(conds, " AND "), args, nil
 }
 
-// GetTask returns one task with its checklists.
+// GetTask returns one task with its checklists, comments and, for a task with a project, the project block.
 func (s *Service) GetTask(ctx context.Context, id int64) (Task, error) {
 	var task Task
 	err := s.readTx(ctx, func(tx *sql.Tx) (err error) {
-		task, err = loadTask(ctx, tx, id)
+		if task, err = loadTask(ctx, tx, id); err != nil || task.Project == nil {
+			return err
+		}
+		task.ProjectContext, err = loadProjectContext(ctx, tx, task.Project.ID)
 		return err
 	})
 	return task, err

@@ -800,6 +800,25 @@ func TestOpenUpgradesSeededV1(t *testing.T) {
 		t.Fatalf("UpdateTask(assignee agent) on a seeded task = %q, %v, want agent", task.Assignee, err)
 	}
 
+	// The seeded project has an empty description and no notes.
+	if p, err := s.FindProject(t.Context(), "Kanban"); err != nil || p.Description != "" {
+		t.Fatalf("seeded project = %+v, %v, want an empty description", p, err)
+	}
+	if !tableExists(t, s.db, "project_notes") || len(dumpTable(t, s.db, "project_notes", "*").rows) != 0 {
+		t.Fatal("project_notes is missing or not empty")
+	}
+	task, err = s.GetTask(t.Context(), 1)
+	if err != nil {
+		t.Fatalf("GetTask(1): %v", err)
+	}
+	if pc := task.ProjectContext; pc == nil || pc.Description != "" || pc.PinnedNotes == nil || len(pc.PinnedNotes) != 0 || pc.OtherNotes == nil || len(pc.OtherNotes) != 0 {
+		t.Fatalf("task 1 project block = %#v, want empty and non-nil slices", task.ProjectContext)
+	}
+	note, err := s.CreateNote(t.Context(), "Kanban", NoteInput{Title: new("after upgrade")})
+	if err != nil || note.ProjectID != 1 {
+		t.Fatalf("CreateNote on the seeded project = %+v, %v", note, err)
+	}
+
 	if got := backups(t, path, "v1-*"); len(got) != 1 {
 		t.Fatalf("backups = %v, want one", got)
 	}

@@ -65,7 +65,31 @@ func (a *app) printTask(t kanban.Task) error {
 				printComment(w, r, "      ")
 			}
 		}
+		if pc := t.ProjectContext; pc != nil {
+			printProjectContext(w, t.Project.Name, pc)
+		}
 	})
+}
+
+// printProjectContext prints the project description, the pinned notes in full, and the titles of the other notes.
+func printProjectContext(w io.Writer, project string, pc *kanban.ProjectContext) {
+	if pc.Description != "" {
+		fmt.Fprintf(w, "\nProject %s\n", project)
+		printLines(w, pc.Description, "  ")
+	}
+	if len(pc.PinnedNotes) > 0 {
+		fmt.Fprintln(w, "\nPinned notes")
+	}
+	for _, n := range pc.PinnedNotes {
+		fmt.Fprintf(w, "  %d  %s\n", n.ID, n.Title)
+		printLines(w, n.Body, "      ")
+	}
+	if len(pc.OtherNotes) > 0 {
+		fmt.Fprintln(w, "\nOther notes")
+	}
+	for _, n := range pc.OtherNotes {
+		fmt.Fprintf(w, "  %d  %s\n", n.ID, n.Title)
+	}
 }
 
 // printComment prints a comment head and its body lines, each with indent.
@@ -75,8 +99,13 @@ func printComment(w io.Writer, c kanban.Comment, indent string) {
 		edited = " (edited)"
 	}
 	fmt.Fprintf(w, "%s%s, %s%s:\n", indent, c.Author, c.CreatedAt.Local().Format("2006-01-02 15:04"), edited)
-	for line := range strings.Lines(c.Body) {
-		fmt.Fprintf(w, "%s  %s\n", indent, strings.TrimSuffix(line, "\n"))
+	printLines(w, c.Body, indent+"  ")
+}
+
+// printLines prints each line of text with indent.
+func printLines(w io.Writer, text, indent string) {
+	for line := range strings.Lines(text) {
+		fmt.Fprintf(w, "%s%s\n", indent, strings.TrimSuffix(line, "\n"))
 	}
 }
 

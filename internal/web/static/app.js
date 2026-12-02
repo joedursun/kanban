@@ -6,12 +6,14 @@ import { TopBar } from './components/TopBar.js';
 import { Board } from './components/Board.js';
 import { TaskPanel } from './components/TaskPanel.js';
 import { Manage } from './components/Manage.js';
+import { ProjectPanel } from './components/ProjectPanel.js';
 import { Toast } from './components/Toast.js';
 
 function App() {
   const task = useStore((s) => s.route.task);
   const manage = useStore((s) => s.manage);
-  return html`<${TopBar} /><${Board} />${task && html`<${TaskPanel} />`}${manage && html`<${Manage} />`}<${Toast} />`;
+  const projectPanel = useStore((s) => s.projectPanel);
+  return html`<${TopBar} /><${Board} />${task && html`<${TaskPanel} />`}${manage && html`<${Manage} />`}${projectPanel && html`<${ProjectPanel} />`}<${Toast} />`;
 }
 
 render(html`<${App} />`, document.getElementById('app'));

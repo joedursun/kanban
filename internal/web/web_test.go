@@ -11,7 +11,7 @@ import (
 	"github.com/joedursun/kanban/internal/web"
 )
 
-var staticFiles = []string{"index.html", "vendor/preact.mjs", "vendor/hooks.mjs", "vendor/htm.mjs", "vendor/VERSIONS"}
+var staticFiles = []string{"index.html", "vendor/preact.mjs", "vendor/hooks.mjs", "vendor/htm.mjs", "vendor/VERSIONS", "components/ProjectPanel.js"}
 
 func mustFS(t *testing.T, fsys fs.FS, name string) fs.FS {
 	t.Helper()

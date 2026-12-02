@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -20,7 +22,12 @@ type Catalog struct {
 	Statuses []kanban.StatusInfo `json:"statuses"`
 }
 
-// Deleted is the output of delete_task.
+// NoteList is the output of list_project_notes.
+type NoteList struct {
+	Notes []kanban.Note `json:"notes"`
+}
+
+// Deleted is the output of delete_task and delete_project_note.
 type Deleted struct {
 	Deleted string `json:"deleted"`
 }
@@ -103,6 +110,38 @@ type saveEntityIn struct {
 	Color string `json:"color,omitempty" jsonschema:"hex color such as #5e6ad2"`
 }
 
+type saveProjectIn struct {
+	ID          int64   `json:"id,omitempty" jsonschema:"id of an existing project to change"`
+	Name        string  `json:"name,omitempty" jsonschema:"required on create; omit on update to keep the name"`
+	Color       string  `json:"color,omitempty" jsonschema:"hex color such as #5e6ad2"`
+	Description *string `json:"description,omitempty" jsonschema:"motivation and scope of the project; omit to keep it, or give an empty string to clear it"`
+}
+
+type listNotesIn struct {
+	Project string  `json:"project" jsonschema:"project name or id"`
+	Query   string  `json:"query,omitempty"` // described by searchRule
+	IDs     []int64 `json:"ids,omitempty" jsonschema:"note ids from the other_notes list of get_task"`
+}
+
+type saveNoteIn struct {
+	Project string  `json:"project,omitempty" jsonschema:"project name or id; give it to create a note"`
+	NoteID  int64   `json:"note_id,omitempty" jsonschema:"note id; give it to edit a note"`
+	Title   *string `json:"title,omitempty" jsonschema:"one line that states the fact; required on create"`
+	Body    *string `json:"body,omitempty" jsonschema:"the detail and the source link"`
+	Pinned  *bool   `json:"pinned,omitempty" jsonschema:"true only if a task can cause damage without this note; default false"`
+}
+
+type noteRefIn struct {
+	NoteID int64 `json:"note_id" jsonschema:"id of the note to delete"`
+}
+
+type projectRefIn struct {
+	Project string `json:"project" jsonschema:"project name or id"`
+}
+
+// searchRule tells what a list_project_notes query matches.
+var searchRule = fmt.Sprintf("words to find in the title or body of a note; whole words match, and a word of 4 or more letters also matches the start of a longer word, so deploy finds deployment; words of one letter are ignored; at most %d notes, the notes that match more words first", kanban.NoteSearchMax)
+
 // validStatuses is the status list for tool descriptions.
 var validStatuses = "Valid statuses: " + kanban.StatusNames() + "."
 
@@ -146,7 +185,7 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		})
 
 	addTool(srv, "get_task", true,
-		"Read one task with its description, links, all checklists, and comments. `comments` is a list of threads, oldest first. Each thread has `replies`, and each comment has `author` (`user` or `agent`). Each checklist has `ordered` and `next_item_id`. Each item has `id`, `done`, and `blocked`. Call this before you edit a task or its checklists.",
+		"Read one task with its description, links, all checklists, and comments. `comments` is a list of threads, oldest first. Each thread has `replies`, and each comment has `author` (`user` or `agent`). Each checklist has `ordered` and `next_item_id`. Each item has `id`, `done`, and `blocked`. Call this before you edit a task or its checklists. For a task with a project, `project_context` has the project `description`, `pinned_notes` in full, and `other_notes` with the `id` and `title` of each other note. A note title states a fact. Call list_project_notes with `ids` to read the other notes that apply to your work.",
 		func(ctx context.Context, in taskRefIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) { return svc.GetTask(ctx, id) })
 		})
@@ -236,7 +275,7 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		})
 
 	addTool(srv, "list_projects_and_labels", true,
-		"List all projects with their open task counts, all labels, and the valid statuses. Call this to find the exact project and label names before you create or filter tasks.",
+		"List all projects with their descriptions and open task counts, all labels, and the valid statuses. Call this to find the exact project and label names before you create or filter tasks.",
 		func(ctx context.Context, _ struct{}) (Catalog, error) {
 			projects, err := svc.ListProjects(ctx)
 			if err != nil {
@@ -247,9 +286,43 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		})
 
 	addTool(srv, "save_project", false,
-		"Create a project, or rename or recolor one when `id` is given. `name` is required only on create. A project is a named collection of tasks. `color` is a hex value like `#5e6ad2`. The server picks a color when you omit it.",
-		func(ctx context.Context, in saveEntityIn) (kanban.Project, error) {
-			return svc.SaveProject(ctx, kanban.ProjectInput{ID: in.ID, Name: in.Name, Color: in.Color})
+		fmt.Sprintf("Create a project, or change one when `id` is given. `name` is required only on create. A project is a named collection of tasks. `description` gives the motivation and scope of the project, in at most %d characters, and get_task returns it with each task of the project. Omit `description` to keep it. `color` is a hex value like `#5e6ad2`. The server picks a color when you omit it. Put facts that many tasks use in notes with save_project_note, not in the description.", kanban.ProjectDescriptionMax),
+		func(ctx context.Context, in saveProjectIn) (kanban.Project, error) {
+			return svc.SaveProject(ctx, kanban.ProjectInput{ID: in.ID, Name: in.Name, Color: in.Color, Description: in.Description})
+		})
+
+	addTool(srv, "get_project", true,
+		"Read the description of a project, its pinned notes in full, and the `id` and `title` of each other note. It is the `project_context` block of get_task. Call it when you plan work for a project and have no task yet.",
+		func(ctx context.Context, in projectRefIn) (kanban.ProjectContext, error) {
+			return svc.GetProjectContext(ctx, in.Project)
+		})
+
+	addTool(srv, "list_project_notes", true,
+		fmt.Sprintf("Read full notes of a project. Give `ids` or `query`, not both. `ids` are note ids from `other_notes` of get_task or get_project. `query` is a list of words. It matches whole words in the title or body, and a word of 4 or more letters also matches the start of a longer word. It returns at most %d notes, and notes that match more words come first. Read the note titles first, in get_task for a task or in get_project with no task, then fetch only the notes that apply. With neither `ids` nor `query`, it returns every note of the project in full; use that when you merge notes.", kanban.NoteSearchMax),
+		func(ctx context.Context, in listNotesIn) (NoteList, error) {
+			notes, err := svc.ListNotes(ctx, in.Project, kanban.NoteFilter{Query: in.Query, IDs: in.IDs})
+			return NoteList{Notes: notes}, err
+		}, param{"query", searchRule})
+
+	addTool(srv, "save_project_note", false,
+		fmt.Sprintf("Create a project note or change one. To create, give `project` and `title`. To edit, give `note_id` and the fields to change; fields you omit keep their stored value. A note holds one fact that many tasks of the project use, such as a constraint, a closed decision, or the path of a plan file. `title` is one line of at most %d characters and states the fact, for example \"Postgres 15 is the minimum version\", not \"Database version\". `body` has at most %d characters. Put the source link in `body`. Set `pinned` to true only if a task can cause damage without the note, because get_task returns each pinned note in full. A project has at most %d pinned notes. A write that goes over the limit fails; unpin or merge a note first. Before you add a note, check the titles in get_task or get_project and edit the note that has the fact.",
+			kanban.NoteTitleMax, kanban.NoteBodyMax, kanban.PinnedNotesMax),
+		func(ctx context.Context, in saveNoteIn) (kanban.Note, error) {
+			note := kanban.NoteInput{Title: in.Title, Body: in.Body, Pinned: in.Pinned}
+			switch {
+			case (in.Project == "") == (in.NoteID == 0):
+				return kanban.Note{}, &kanban.Error{Code: kanban.CodeInvalid, Message: "give exactly one of project and note_id"}
+			case in.Project != "":
+				return svc.CreateNote(ctx, in.Project, note)
+			default:
+				return svc.UpdateNote(ctx, in.NoteID, note)
+			}
+		})
+
+	addTool(srv, "delete_project_note", false,
+		"Permanently delete a project note. This cannot be undone. Delete a note when its fact is no longer true, or after you merge it into another note.",
+		func(ctx context.Context, in noteRefIn) (Deleted, error) {
+			return Deleted{Deleted: "note " + strconv.FormatInt(in.NoteID, 10)}, svc.DeleteNote(ctx, in.NoteID)
 		})
 
 	addTool(srv, "save_label", false,

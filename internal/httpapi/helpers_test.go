@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -163,15 +164,66 @@ var taskKeys = []string{
 	"checklist_progress", "comment_count", "created_at", "updated_at", "completed_at",
 }
 
+var (
+	projectKeys = []string{"id", "name", "color", "description", "open_tasks"}
+	noteKeys    = []string{"id", "project_id", "title", "body", "pinned", "created_at", "updated_at"}
+)
+
 // wantTask checks that data is a task. detail says whether checklists and comments must be present.
+// The keys exclude project_context, which only the GET of a task with a project has.
 func wantTask(t *testing.T, data []byte, detail bool) kanban.Task {
 	t.Helper()
-	keys := taskKeys
 	if detail {
-		keys = append(append([]string{}, taskKeys...), "checklists", "comments")
+		return wantTaskKeys(t, data, "checklists", "comments")
 	}
-	wantKeys(t, object(t, data), keys...)
+	return wantTaskKeys(t, data)
+}
+
+// wantTaskWithProject checks the GET body of a task with a project.
+func wantTaskWithProject(t *testing.T, data []byte) kanban.Task {
+	t.Helper()
+	task := wantTaskKeys(t, data, "checklists", "comments", "project_context")
+	pc, ok := object(t, data)["project_context"].(map[string]any)
+	if !ok {
+		t.Fatalf("project_context is not an object: %s", data)
+	}
+	wantKeys(t, pc, "description", "pinned_notes", "other_notes")
+	for _, n := range pc["pinned_notes"].([]any) {
+		wantKeys(t, n.(map[string]any), noteKeys...)
+	}
+	for _, n := range pc["other_notes"].([]any) {
+		wantKeys(t, n.(map[string]any), "id", "title")
+	}
+	return task
+}
+
+// wantTaskKeys checks that data is a task with the base keys and extra.
+func wantTaskKeys(t *testing.T, data []byte, extra ...string) kanban.Task {
+	t.Helper()
+	wantKeys(t, object(t, data), append(slices.Clone(taskKeys), extra...)...)
 	return decodeStrict[kanban.Task](t, data)
+}
+
+// wantNoteList checks a {"notes": [...]} body and returns the note ids.
+func wantNoteList(t *testing.T, data []byte) []int64 {
+	t.Helper()
+	m := object(t, data)
+	wantKeys(t, m, "notes")
+	raw, ok := m["notes"].([]any)
+	if !ok {
+		t.Fatalf("notes is not an array: %s", data)
+	}
+	for _, n := range raw {
+		wantKeys(t, n.(map[string]any), noteKeys...)
+	}
+	list := decodeStrict[struct {
+		Notes []kanban.Note `json:"notes"`
+	}](t, data)
+	ids := make([]int64, len(list.Notes))
+	for i, n := range list.Notes {
+		ids[i] = n.ID
+	}
+	return ids
 }
 
 // apiError is the wire error body.

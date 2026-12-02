@@ -172,7 +172,10 @@ func TestUpdateTask(t *testing.T) {
 		if err != nil {
 			t.Fatalf("UpdateTask(%+v): %v", in, err)
 		}
-		if got := mustGet(t, s, orig.ID); !sameTask(got, task) {
+		// Only GetTask has the project block.
+		got := mustGet(t, s, orig.ID)
+		got.ProjectContext = nil
+		if !sameTask(got, task) {
 			t.Fatalf("UpdateTask returned %+v, GetTask returns %+v", task, got)
 		}
 		return task
@@ -419,6 +422,27 @@ func TestChecklistsJSONOnlyInDetail(t *testing.T) {
 	}
 	if _, ok := keys(list[0])["checklists"]; ok {
 		t.Fatal("ListTasks JSON has a checklists key")
+	}
+
+	// Only GetTask of a task with a project has the project block.
+	mustProject(t, s, "Kanban")
+	withProject := mustCreate(t, s, kanban.CreateTaskInput{Title: "y", Project: "Kanban"})
+	updated, err := s.UpdateTask(t.Context(), withProject.ID, kanban.UpdateTaskInput{Title: ptr("z")})
+	if err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	for name, task := range map[string]kanban.Task{"CreateTask": withProject, "UpdateTask": updated, "GetTask with no project": mustGet(t, s, created.ID)} {
+		if _, ok := keys(task)["project_context"]; ok || task.ProjectContext != nil {
+			t.Fatalf("%s has a project block: %+v", name, task.ProjectContext)
+		}
+	}
+	if _, ok := keys(mustGet(t, s, withProject.ID))["project_context"]; !ok {
+		t.Fatal("GetTask JSON of a task with a project has no project_context key")
+	}
+	for _, task := range mustList(t, s, kanban.TaskFilter{}) {
+		if _, ok := keys(task)["project_context"]; ok {
+			t.Fatalf("ListTasks JSON of task %d has a project_context key", task.ID)
+		}
 	}
 }
 

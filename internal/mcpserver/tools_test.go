@@ -1,6 +1,7 @@
 package mcpserver_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,13 +13,17 @@ import (
 )
 
 var toolNames = []string{
-	"add_comment", "check_items", "create_task", "delete_checklist", "delete_task", "get_task", "list_projects_and_labels",
-	"list_tasks", "move_task", "save_checklist", "save_label", "save_project", "update_task",
+	"add_comment", "check_items", "create_task", "delete_checklist", "delete_project_note", "delete_task", "get_project",
+	"get_task", "list_project_notes", "list_projects_and_labels", "list_tasks", "move_task", "save_checklist", "save_label",
+	"save_project", "save_project_note", "update_task",
 }
 
-var readOnlyTools = []string{"list_tasks", "get_task", "list_projects_and_labels"}
+var readOnlyTools = []string{"list_tasks", "get_task", "list_projects_and_labels", "list_project_notes", "get_project"}
 
-const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment. Each task has an assignee, user or agent. Your queue is list_tasks with assignee agent. Before you work on a task, read it and its comments with get_task. Continue a task that is in_progress first. Next, take a task in blocked or in_review. The user assigned it back to you with new comments, so read them, move the task to in_progress, and continue. Otherwise take the first todo task; the user orders that column. Move a task to in_progress when you start it. When you finish, move it to in_review, which assigns it back to the user. If you need the user, add a comment and move the task to blocked."
+// destructiveTools keep the default DestructiveHint.
+var destructiveTools = []string{"delete_task", "delete_checklist", "delete_project_note"}
+
+const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment. Each task has an assignee, user or agent. Your queue is list_tasks with assignee agent. Before you work on a task, read it and its comments with get_task. Continue a task that is in_progress first. Next, take a task in blocked or in_review. The user assigned it back to you with new comments, so read them, move the task to in_progress, and continue. Otherwise take the first todo task; the user orders that column. Move a task to in_progress when you start it. When you finish, move it to in_review, which assigns it back to the user. If you need the user, add a comment and move the task to blocked. A project has a description and notes. A note is one fact that many tasks of the project use: a constraint, a closed decision, or the path of a plan file. For a task with a project, get_task returns the project description, the pinned notes in full, and the id and title of each other note. With no task, call get_project to read the same block. Call list_project_notes to read the other notes that apply to your work. Do not copy a project note into a task. When a decision task closes, write the answer as a note with save_project_note and put the source link in the body. A note title states the fact. Pin a note only if a task can cause damage without it."
 
 func listTools(t *testing.T, cs *mcp.ClientSession) map[string]*mcp.Tool {
 	t.Helper()
@@ -82,7 +87,7 @@ func TestListToolsAndAnnotations(t *testing.T) {
 			if a.OpenWorldHint == nil || *a.OpenWorldHint {
 				t.Fatalf("OpenWorldHint = %v, want false", a.OpenWorldHint)
 			}
-			if (name == "delete_task" || name == "delete_checklist") && a.DestructiveHint != nil && !*a.DestructiveHint {
+			if slices.Contains(destructiveTools, name) && a.DestructiveHint != nil && !*a.DestructiveHint {
 				t.Fatal("DestructiveHint = false, want the default")
 			}
 		})
@@ -111,6 +116,34 @@ func TestListToolsAndAnnotations(t *testing.T) {
 	if desc := tools["move_task"].Description; !strings.Contains(desc, "assigns the task to the user") {
 		t.Fatalf("move_task description does not state the hand-back: %q", desc)
 	}
+	for _, want := range []string{"states the fact", "unpin or merge", "source link"} {
+		if desc := tools["save_project_note"].Description; !strings.Contains(desc, want) {
+			t.Fatalf("save_project_note description does not contain %q: %q", want, desc)
+		}
+	}
+	if props, _ := tools["save_project"].InputSchema.(map[string]any)["properties"].(map[string]any); props["description"] == nil {
+		t.Fatal("save_project input schema has no description property")
+	}
+	if desc := tools["save_project_note"].Description; !strings.Contains(desc, "get_project") {
+		t.Fatalf("save_project_note description does not name get_project: %q", desc)
+	}
+	// The search rules and the result limit are in the list_project_notes text.
+	listNotes := tools["list_project_notes"]
+	query, _ := listNotes.InputSchema.(map[string]any)["properties"].(map[string]any)["query"].(map[string]any)
+	for _, text := range []string{listNotes.Description, fmt.Sprint(query["description"])} {
+		for _, want := range []string{"whole words", "start of a longer word", fmt.Sprintf("at most %d", kanban.NoteSearchMax)} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("list_project_notes text %q does not contain %q", text, want)
+			}
+		}
+	}
+	if !strings.Contains(listNotes.Description, "get_project") {
+		t.Fatalf("list_project_notes description does not send an agent with no task to get_project: %q", listNotes.Description)
+	}
+	noteID, _ := tools["delete_project_note"].InputSchema.(map[string]any)["properties"].(map[string]any)["note_id"].(map[string]any)
+	if noteID["description"] == nil {
+		t.Fatal("delete_project_note note_id has no description")
+	}
 }
 
 // requiredInputs lists the required input properties of each tool. All other properties are optional.
@@ -128,6 +161,10 @@ var requiredInputs = map[string][]string{
 	"save_project":             nil,
 	"save_label":               nil,
 	"add_comment":              {"task", "body"},
+	"list_project_notes":       {"project"},
+	"save_project_note":        nil,
+	"delete_project_note":      {"note_id"},
+	"get_project":              {"project"},
 }
 
 func TestRequiredInputs(t *testing.T) {

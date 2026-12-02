@@ -240,6 +240,17 @@ input.panel-title { font-size: 18px; font-weight: 600; }
 .swatch.on { border-color: var(--text); }
 .manage-add { display: flex; gap: 8px; }
 
+/* Project dialog */
+.note-count { margin-left: 6px; text-transform: none; letter-spacing: 0; color: var(--faint); }
+.note-row { padding: 6px 0; border-bottom: 1px solid var(--border); }
+.note-head { display: flex; align-items: center; gap: 6px; }
+.note-title { flex: 1; margin: 0; font-weight: 500; }
+.note-head .editing { flex: 1; margin: 0; width: auto; }
+.note-body { margin-left: 22px; font-size: 12px; }
+.note-body.editing { width: calc(100% - 22px); margin-left: 22px; }
+.pin { color: var(--faint); }
+.pin.on { color: var(--accent); }
+
 /* Toast */
 .toast {
   position: fixed; z-index: 60; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: 560px;

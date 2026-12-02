@@ -20,6 +20,17 @@ func TestErrorCodes(t *testing.T) {
 		t.Fatalf("AddComment: %v", err)
 	}
 	cid := commented.Comments[0].ID
+	// The fixture project has the most pinned notes it can have.
+	var nid int64
+	for i := range kanban.PinnedNotesMax {
+		n, err := f.svc.CreateNote(t.Context(), "Kanban", kanban.NoteInput{Title: new(fmt.Sprintf("pinned %d", i)), Pinned: new(true)})
+		if err != nil {
+			t.Fatalf("CreateNote: %v", err)
+		}
+		nid = n.ID
+	}
+	notes := fmt.Sprintf("/api/projects/%d/notes", f.project.ID)
+	note := fmt.Sprintf("/api/notes/%d", nid)
 
 	tests := []struct {
 		name   string
@@ -36,7 +47,19 @@ func TestErrorCodes(t *testing.T) {
 		{"invalid comment body", "POST", "/api/tasks/1/comments", map[string]any{"body": " "}, 400, kanban.CodeInvalid, "body"},
 		{"invalid edited comment body", "PATCH", fmt.Sprintf("/api/comments/%d", cid), map[string]any{"body": ""}, 400, kanban.CodeInvalid, "body"},
 		{"invalid parent on other task", "POST", fmt.Sprintf("/api/tasks/%d/comments", other.ID), map[string]any{"body": "x", "parent_id": cid}, 400, kanban.CodeInvalid, "parent_id"},
+		{"invalid note title", "POST", notes, map[string]any{"title": strings.Repeat("x", kanban.NoteTitleMax+1)}, 400, kanban.CodeInvalid, "title"},
+		{"invalid note body", "POST", notes, map[string]any{"title": "x", "body": strings.Repeat("x", kanban.NoteBodyMax+1)}, 400, kanban.CodeInvalid, "body"},
+		{"invalid patched note title", "PATCH", note, map[string]any{"title": ""}, 400, kanban.CodeInvalid, "title"},
+		{"invalid notes query and ids", "GET", notes + "?q=x&id=1", nil, 400, kanban.CodeInvalid, "query"},
+		{"invalid notes id parameter", "GET", notes + "?id=abc", nil, 400, kanban.CodeInvalid, ""},
+		{"invalid project description", "PATCH", fmt.Sprintf("/api/projects/%d", f.project.ID),
+			map[string]any{"description": strings.Repeat("x", kanban.ProjectDescriptionMax+1)}, 400, kanban.CodeInvalid, "description"},
 		{"not found task", "GET", "/api/tasks/K-999", nil, 404, kanban.CodeNotFound, ""},
+		{"not found notes project", "GET", "/api/projects/999/notes", nil, 404, kanban.CodeNotFound, ""},
+		{"not found create note project", "POST", "/api/projects/999/notes", map[string]any{"title": "x"}, 404, kanban.CodeNotFound, ""},
+		{"not found note id in list", "GET", notes + "?id=999", nil, 404, kanban.CodeNotFound, ""},
+		{"not found patch note", "PATCH", "/api/notes/999", map[string]any{"title": "x"}, 404, kanban.CodeNotFound, ""},
+		{"not found delete note", "DELETE", "/api/notes/999", nil, 404, kanban.CodeNotFound, ""},
 		{"not found comment task", "POST", "/api/tasks/K-999/comments", map[string]any{"body": "x"}, 404, kanban.CodeNotFound, ""},
 		{"not found comment parent", "POST", "/api/tasks/1/comments", map[string]any{"body": "x", "parent_id": 999}, 404, kanban.CodeNotFound, ""},
 		{"not found patch comment", "PATCH", "/api/comments/999", map[string]any{"body": "x"}, 404, kanban.CodeNotFound, ""},
@@ -47,6 +70,7 @@ func TestErrorCodes(t *testing.T) {
 		{"conflict blocked item", "POST", "/api/checklist-items/done", map[string]any{"item_ids": []int64{blocked}, "done": true}, 409, kanban.CodeConflict, ""},
 		{"conflict duplicate project", "POST", "/api/projects", map[string]any{"name": "kanban"}, 409, kanban.CodeConflict, ""},
 		{"conflict duplicate label", "POST", "/api/labels", map[string]any{"name": "BACKEND"}, 409, kanban.CodeConflict, ""},
+		{"conflict pinned limit", "POST", notes, map[string]any{"title": "x", "pinned": true}, 409, kanban.CodeConflict, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,6 +113,7 @@ func TestRequestBodyErrors(t *testing.T) {
 		{"no content type on PUT", "PUT", fmt.Sprintf("/api/checklists/%d", f.list.ID), `{"items": []}`, nil, 400},
 		// The server sets the author, so the body cannot.
 		{"author in comment body", "POST", "/api/tasks/1/comments", `{"body": "x", "author": "agent"}`, jsonCT, 400},
+		{"unknown field in note body", "POST", "/api/projects/1/notes", `{"title": "x", "project_id": 2}`, jsonCT, 400},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -100,6 +125,9 @@ func TestRequestBodyErrors(t *testing.T) {
 	got := wantTaskList(t, f.do("GET", "/api/tasks?view=all", nil).want(t, 200).body)
 	if len(got) != 1 || got[0].Title != "First" || got[0].ChecklistProgress.Total != 2 || got[0].CommentCount != 0 {
 		t.Fatalf("tasks = %+v, want only the fixture task", got)
+	}
+	if got := wantNoteList(t, f.do("GET", "/api/projects/1/notes", nil).want(t, 200).body); len(got) != 0 {
+		t.Fatalf("notes = %v, want none", got)
 	}
 
 	// A JSON content type with a charset passes. DELETE needs no content type.

@@ -45,7 +45,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	root.PersistentFlags().StringVar(&a.db, "db", defaultDB(), "database file (default $KANBAN_DB, then ~/.kanban/kanban.db)")
 	root.PersistentFlags().BoolVar(&a.asJSON, "json", false, "print JSON in place of text")
-	root.AddCommand(a.serveCmd(), a.mcpCmd(), a.taskCmd(), a.projectCmd(), a.labelCmd(), a.versionCmd())
+	root.AddCommand(a.serveCmd(), a.mcpCmd(), a.taskCmd(), a.projectCmd(), a.noteCmd(), a.labelCmd(), a.versionCmd())
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)

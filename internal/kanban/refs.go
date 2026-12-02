@@ -30,10 +30,11 @@ func ParseTaskRef(ref string) (int64, error) {
 
 // entity is the shared shape of a project and a label.
 type entity struct {
-	ID    int64
-	Name  string
-	Color string
-	Count int // open tasks for a project, 0 for a label
+	ID          int64
+	Name        string
+	Color       string
+	Description string // "" for a label
+	Count       int    // open tasks for a project, 0 for a label
 }
 
 // entityTable describes a table of named, colored entities.
@@ -41,12 +42,13 @@ type entityTable struct {
 	kind  string // "project" or "label"
 	table string
 	count string // SQL expression for entity.Count, with the row aliased as e
+	desc  string // SQL expression for entity.Description
 }
 
 var (
 	projectTable = entityTable{"project", "projects",
-		"(SELECT count(*) FROM tasks t WHERE t.project_id = e.id AND t.status != 'done')"}
-	labelTable = entityTable{"label", "labels", "0"}
+		"(SELECT count(*) FROM tasks t WHERE t.project_id = e.id AND t.status != 'done')", "e.description"}
+	labelTable = entityTable{"label", "labels", "0", "''"}
 )
 
 var hexColorRE = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
@@ -55,12 +57,12 @@ var hexColorRE = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 const noneRef = "none"
 
 func (et entityTable) selectSQL() string {
-	return "SELECT e.id, e.name, e.color, " + et.count + " FROM " + et.table + " e "
+	return "SELECT e.id, e.name, e.color, " + et.desc + ", " + et.count + " FROM " + et.table + " e "
 }
 
 func scanEntity(row interface{ Scan(...any) error }) (entity, error) {
 	var e entity
-	err := row.Scan(&e.ID, &e.Name, &e.Color, &e.Count)
+	err := row.Scan(&e.ID, &e.Name, &e.Color, &e.Description, &e.Count)
 	return e, err
 }
 

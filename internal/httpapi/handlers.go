@@ -60,6 +60,15 @@ type meta struct {
 	Statuses  []kanban.StatusInfo `json:"statuses"`
 	Views     []string            `json:"views"`
 	Palette   []string            `json:"palette"`
+	Limits    limits              `json:"limits"`
+}
+
+// limits are the length and count limits of projects and notes, so the web UI does not repeat them.
+type limits struct {
+	ProjectDescription int `json:"project_description"`
+	NoteTitle          int `json:"note_title"`
+	NoteBody           int `json:"note_body"`
+	PinnedNotes        int `json:"pinned_notes"`
 }
 
 type commentEditInput struct {
@@ -81,11 +90,25 @@ func taskFilter(r *http.Request) kanban.TaskFilter {
 	return f
 }
 
+// noteFilter reads q and the repeated id parameters of a notes list.
+func noteFilter(r *http.Request) (kanban.NoteFilter, error) {
+	q := r.URL.Query()
+	f := kanban.NoteFilter{Query: q.Get("q")}
+	for _, v := range q["id"] {
+		id, err := parseID(v)
+		if err != nil {
+			return f, err
+		}
+		f.IDs = append(f.IDs, id)
+	}
+	return f, nil
+}
+
 func (s *Server) routes(mux *http.ServeMux) {
 	svc := s.svc
 	mux.Handle("GET /api/meta", s.handle(http.StatusOK, func(*http.Request) (any, error) {
 		return meta{Version: kanban.Version, KeyPrefix: kanban.KeyPrefix, Statuses: kanban.StatusList(), Views: kanban.Views,
-			Palette: kanban.Palette}, nil
+			Palette: kanban.Palette, Limits: limits{kanban.ProjectDescriptionMax, kanban.NoteTitleMax, kanban.NoteBodyMax, kanban.PinnedNotesMax}}, nil
 	}))
 	mux.HandleFunc("GET /api/events", s.events)
 
@@ -150,6 +173,26 @@ func (s *Server) routes(mux *http.ServeMux) {
 	}))
 	mux.Handle("DELETE /api/projects/{id}", s.byID(0, func(ctx context.Context, _ *http.Request, id int64) (any, error) {
 		return nil, svc.DeleteProject(ctx, id)
+	}))
+
+	mux.Handle("GET /api/projects/{id}/notes", s.byID(http.StatusOK, func(ctx context.Context, r *http.Request, id int64) (any, error) {
+		f, err := noteFilter(r)
+		if err != nil {
+			return nil, err
+		}
+		notes, err := svc.ListNotes(ctx, strconv.FormatInt(id, 10), f)
+		return map[string][]kanban.Note{"notes": notes}, err
+	}))
+	mux.Handle("POST /api/projects/{id}/notes", s.byID(http.StatusCreated, func(ctx context.Context, r *http.Request, id int64) (any, error) {
+		return body(r, func(in kanban.NoteInput) (kanban.Note, error) {
+			return svc.CreateNote(ctx, strconv.FormatInt(id, 10), in)
+		})
+	}))
+	mux.Handle("PATCH /api/notes/{id}", s.byID(http.StatusOK, func(ctx context.Context, r *http.Request, id int64) (any, error) {
+		return body(r, func(in kanban.NoteInput) (kanban.Note, error) { return svc.UpdateNote(ctx, id, in) })
+	}))
+	mux.Handle("DELETE /api/notes/{id}", s.byID(0, func(ctx context.Context, _ *http.Request, id int64) (any, error) {
+		return nil, svc.DeleteNote(ctx, id)
 	}))
 
 	mux.Handle("GET /api/labels", s.handle(http.StatusOK, func(r *http.Request) (any, error) {

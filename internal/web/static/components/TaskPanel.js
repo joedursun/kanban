@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { html } from '../html.js';
 import { Icon, StatusIcon } from '../icons.js';
 import { ACTORS, inline, rich, shortDate } from '../format.js';
-import { useStore, closeTask, updateTask, moveTask, deleteTask, addChecklist } from '../store.js';
+import { useStore, closeTask, updateTask, moveTask, deleteTask, addChecklist, openProject } from '../store.js';
 import { Editable, inTextField } from './Editable.js';
 import { LabelChip, LinkChip } from './Board.js';
 import { LabelMenu } from './TopBar.js';
@@ -100,6 +100,8 @@ export function TaskPanel() {
           <option value="">No project</option>
           ${projects.map((p) => html`<option key=${p.id} value=${String(p.id)}>${p.name}</option>`)}
         </select>
+        ${task.project &&
+        html`<button class="pill" title="Project description and notes" onClick=${() => openProject(task.project.id)}>Notes</button>`}
       <//>
       <${Field} name="Labels"><${Labels} task=${task} /><//>
       <${Field} name="Links"><${Links} task=${task} /><//>

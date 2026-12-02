@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -124,6 +125,35 @@ func mustLabel(t *testing.T, s *kanban.Service, name string) kanban.Label {
 	return l
 }
 
+func mustNote(t *testing.T, s *kanban.Service, project string, in kanban.NoteInput) kanban.Note {
+	t.Helper()
+	n, err := s.CreateNote(t.Context(), project, in)
+	if err != nil {
+		t.Fatalf("CreateNote(%q, %+v): %v", project, in, err)
+	}
+	return n
+}
+
+func mustNotes(t *testing.T, s *kanban.Service, project string, f kanban.NoteFilter) []kanban.Note {
+	t.Helper()
+	notes, err := s.ListNotes(t.Context(), project, f)
+	if err != nil {
+		t.Fatalf("ListNotes(%q, %+v): %v", project, f, err)
+	}
+	if notes == nil {
+		t.Fatalf("ListNotes(%q, %+v) returned nil, want a non-nil slice", project, f)
+	}
+	return notes
+}
+
+func noteIDs(notes []kanban.Note) []int64 {
+	out := make([]int64, len(notes))
+	for i, n := range notes {
+		out[i] = n.ID
+	}
+	return out
+}
+
 // wantCode fails the test when err does not have the given code.
 func wantCode(t *testing.T, err error, code string) {
 	t.Helper()
@@ -139,6 +169,19 @@ func wantInvalidField(t *testing.T, err error, field string) {
 	var e *kanban.Error
 	if errors.As(err, &e); e.Field != field {
 		t.Fatalf("error field = %q, want %q", e.Field, field)
+	}
+}
+
+// wantMessage fails the test when the message of err does not contain each part.
+func wantMessage(t *testing.T, err error, parts ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("error = nil, want a message with %q", parts)
+	}
+	for _, p := range parts {
+		if !strings.Contains(err.Error(), p) {
+			t.Fatalf("error %q does not contain %q", err, p)
+		}
 	}
 }
 

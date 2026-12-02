@@ -68,6 +68,10 @@ export const api = {
   projects: () => request('GET', '/projects'),
   labels: () => request('GET', '/labels'),
   project: entity('/projects'),
+  notes: (pid) => request('GET', `/projects/${pid}/notes`),
+  createNote: (pid, body) => request('POST', `/projects/${pid}/notes`, body),
+  saveNote: (id, body) => request('PATCH', `/notes/${id}`, body),
+  deleteNote: (id) => request('DELETE', `/notes/${id}`),
   label: entity('/labels'),
 };
 

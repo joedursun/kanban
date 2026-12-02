@@ -2,8 +2,11 @@ package mcpserver_test
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/joedursun/kanban/internal/kanban"
 )
 
 func TestCheckBlockedItem(t *testing.T) {
@@ -31,9 +34,21 @@ func TestCheckBlockedItem(t *testing.T) {
 }
 
 func TestToolErrors(t *testing.T) {
-	_, cs := newSession(t)
+	svc, cs := newSession(t)
 	task := callTask(t, cs, "create_task", map[string]any{"title": "x", "checklists": []any{map[string]any{"items": []string{"a"}}}})
 	clID := task.Checklists[0].ID
+	// Kanban has the most pinned notes it can have.
+	if _, err := svc.SaveProject(t.Context(), kanban.ProjectInput{Name: "Kanban"}); err != nil {
+		t.Fatalf("SaveProject: %v", err)
+	}
+	var noteID int64
+	for i := range kanban.PinnedNotesMax {
+		n, err := svc.CreateNote(t.Context(), "Kanban", kanban.NoteInput{Title: new(fmt.Sprintf("pinned %d", i)), Pinned: new(true)})
+		if err != nil {
+			t.Fatalf("CreateNote: %v", err)
+		}
+		noteID = n.ID
+	}
 
 	tests := []struct {
 		name string
@@ -67,6 +82,32 @@ func TestToolErrors(t *testing.T) {
 			map[string]any{"task": "K-999", "body": "x"}, ""},
 		{"add_comment unknown reply_to", "add_comment",
 			map[string]any{"task": "K-1", "body": "x", "reply_to": 999}, ""},
+		{"save_project description over limit", "save_project",
+			map[string]any{"name": "Long", "description": strings.Repeat("x", kanban.ProjectDescriptionMax+1)}, strconv.Itoa(kanban.ProjectDescriptionMax + 1)},
+		{"save_project_note with project and note_id", "save_project_note",
+			map[string]any{"project": "Kanban", "note_id": noteID, "title": "x"}, "give exactly one of project and note_id"},
+		{"save_project_note with neither", "save_project_note",
+			map[string]any{"title": "x"}, "give exactly one of project and note_id"},
+		{"save_project_note title over limit", "save_project_note",
+			map[string]any{"project": "Kanban", "title": strings.Repeat("x", kanban.NoteTitleMax+1)}, "the limit is 80"},
+		{"save_project_note pin over limit", "save_project_note",
+			map[string]any{"project": "Kanban", "title": "x", "pinned": true}, "unpin or merge"},
+		{"save_project_note unknown project", "save_project_note",
+			map[string]any{"project": "nope", "title": "x"}, ""},
+		{"save_project_note unknown note_id", "save_project_note",
+			map[string]any{"note_id": 999, "title": "x"}, "note 999 not found"},
+		{"list_project_notes with query and ids", "list_project_notes",
+			map[string]any{"project": "Kanban", "query": "x", "ids": []int64{noteID}}, "give query or ids, not both"},
+		{"list_project_notes unknown project", "list_project_notes",
+			map[string]any{"project": "nope"}, ""},
+		{"list_project_notes id of no note", "list_project_notes",
+			map[string]any{"project": "Kanban", "ids": []int64{999}}, "note 999 not found"},
+		{"get_project unknown project", "get_project",
+			map[string]any{"project": "nope"}, `project "nope" not found`},
+		{"get_project empty project", "get_project",
+			map[string]any{"project": ""}, "project is empty"},
+		{"delete_project_note unknown note_id", "delete_project_note",
+			map[string]any{"note_id": 999}, "note 999 not found"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

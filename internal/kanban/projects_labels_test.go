@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/joedursun/kanban/internal/kanban"
@@ -281,5 +282,81 @@ func TestDeleteLabelRemovesFromTasks(t *testing.T) {
 	}
 	if got := labelNames(mustGet(t, s, task.ID)); len(got) != 1 || got[0] != "keep" {
 		t.Fatalf("labels = %v, want [keep]", got)
+	}
+}
+
+func TestProjectDescription(t *testing.T) {
+	s := newService(t)
+	ctx := t.Context()
+	if p := mustProject(t, s, "Plain"); p.Description != "" {
+		t.Fatalf("new project description = %q, want empty", p.Description)
+	}
+
+	// The description is stored without leading and trailing space.
+	desc := "Why the board exists.\nScope: tasks only."
+	p, err := s.SaveProject(ctx, kanban.ProjectInput{Name: "Kanban", Description: ptr("  " + desc + "\n ")})
+	if err != nil || p.Description != desc {
+		t.Fatalf("SaveProject with description = %+v, %v, want %q", p, err, desc)
+	}
+
+	// A nil description keeps the stored one.
+	for _, in := range []kanban.ProjectInput{{ID: p.ID, Name: "Board"}, {ID: p.ID, Color: "#000000"}} {
+		got, err := s.SaveProject(ctx, in)
+		if err != nil || got.Description != desc {
+			t.Fatalf("SaveProject(%+v) = %+v, %v, want description kept", in, got, err)
+		}
+	}
+	if got, err := s.FindProject(ctx, "board"); err != nil || got.Description != desc || got.Color != "#000000" {
+		t.Fatalf("FindProject = %+v, %v", got, err)
+	}
+	projects, err := s.ListProjects(ctx)
+	if err != nil || len(projects) != 2 || projects[0].Name != "Board" || projects[0].Description != desc || projects[1].Description != "" {
+		t.Fatalf("ListProjects = %+v, %v", projects, err)
+	}
+
+	// An empty or blank description clears it and keeps the name.
+	for _, blank := range []string{"", " \n\t "} {
+		if _, err := s.SaveProject(ctx, kanban.ProjectInput{ID: p.ID, Description: ptr("x")}); err != nil {
+			t.Fatalf("SaveProject: %v", err)
+		}
+		got, err := s.SaveProject(ctx, kanban.ProjectInput{ID: p.ID, Description: ptr(blank)})
+		if err != nil || got.Description != "" || got.Name != "Board" {
+			t.Fatalf("clear description with %q = %+v, %v", blank, got, err)
+		}
+	}
+}
+
+func TestProjectDescriptionLimit(t *testing.T) {
+	s := newService(t)
+	ctx := t.Context()
+	p := mustProject(t, s, "Kanban")
+
+	// The limit counts characters, not bytes.
+	for _, desc := range []string{strings.Repeat("x", kanban.ProjectDescriptionMax), strings.Repeat("é", kanban.ProjectDescriptionMax)} {
+		got, err := s.SaveProject(ctx, kanban.ProjectInput{ID: p.ID, Description: &desc})
+		if err != nil || got.Description != desc {
+			t.Fatalf("description of %d characters: %v", kanban.ProjectDescriptionMax, err)
+		}
+	}
+	// The limit counts after trim.
+	kept := strings.Repeat("é", kanban.ProjectDescriptionMax)
+	if got, err := s.SaveProject(ctx, kanban.ProjectInput{ID: p.ID, Description: ptr("  " + kept + "  ")}); err != nil || got.Description != kept {
+		t.Fatalf("description at the limit with spaces = %+v, %v", got, err)
+	}
+
+	long := ptr(strings.Repeat("x", kanban.ProjectDescriptionMax+1))
+	for _, in := range []kanban.ProjectInput{
+		{Name: "New", Description: long},
+		{ID: p.ID, Name: "Renamed", Description: long},
+	} {
+		_, err := s.SaveProject(ctx, in)
+		wantInvalidField(t, err, "description")
+		wantMessage(t, err, strconv.Itoa(kanban.ProjectDescriptionMax+1), strconv.Itoa(kanban.ProjectDescriptionMax))
+	}
+
+	// The failed saves changed nothing.
+	projects, err := s.ListProjects(ctx)
+	if err != nil || len(projects) != 1 || projects[0].Name != "Kanban" || projects[0].Description != kept {
+		t.Fatalf("projects after failed saves = %+v, %v", projects, err)
 	}
 }

@@ -223,6 +223,7 @@ func TestProjectAndLabelCommands(t *testing.T) {
 func TestErrorExit(t *testing.T) {
 	c := newCLI(t)
 	c.ok("task", "add", "x")
+	c.ok("project", "add", "Kanban")
 
 	tests := []struct {
 		name string
@@ -235,6 +236,10 @@ func TestErrorExit(t *testing.T) {
 		{"unknown assignee", []string{"task", "assign", "K-1", "bot"}, ""},
 		{"unknown task", []string{"task", "show", "K-99"}, ""},
 		{"unknown project", []string{"project", "rm", "nope"}, ""},
+		{"long note title", []string{"note", "add", "Kanban", strings.Repeat("x", kanban.NoteTitleMax+1)},
+			"title has 81 characters, the limit is 80; state the fact in one line and put the detail in body"},
+		{"unknown note", []string{"note", "rm", "999"}, "note 999 not found"},
+		{"unknown note project", []string{"note", "list", "nope"}, ""},
 		{"unknown command", []string{"nope"}, ""},
 	}
 	for _, tt := range tests {

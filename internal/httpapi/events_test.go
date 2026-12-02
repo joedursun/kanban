@@ -115,6 +115,20 @@ func TestEventsAfterRESTWrite(t *testing.T) {
 	}
 }
 
+func TestEventsAfterNoteWrite(t *testing.T) {
+	e := newEnv(t)
+	ch := e.subscribe()
+
+	e.do("POST", "/api/projects", map[string]any{"name": "Kanban"}).want(t, 201)
+	first := nextChange(t, ch)
+
+	e.do("POST", "/api/projects/1/notes", map[string]any{"title": "fact"}).want(t, 201)
+	second := nextChange(t, ch)
+	if second <= first {
+		t.Fatalf("rev did not grow: %d then %d", first, second)
+	}
+}
+
 func TestEventsAfterWriteByOtherService(t *testing.T) {
 	e := newEnv(t)
 	ch := e.subscribe()

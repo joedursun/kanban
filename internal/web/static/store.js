@@ -12,6 +12,8 @@ let state = {
   route: parseHash(location.hash),
   openTask: null,
   manage: false,
+  projectPanel: null, // id of the project whose description and notes show in a dialog
+  notes: [], // notes of projectPanel
   toast: null,
 };
 const subs = new Set();
@@ -108,10 +110,25 @@ async function loadOpenTask() {
   }
 }
 
-// loadCatalog loads projects and labels and drops filters that point to deleted ones.
+let notesSeq = 0;
+async function loadNotes() {
+  const id = state.projectPanel;
+  const seq = ++notesSeq;
+  if (!id) return;
+  try {
+    const { notes } = await api.notes(id);
+    if (seq === notesSeq) setState({ notes });
+  } catch {
+    // The toast shows the error.
+  }
+}
+
+// loadCatalog loads projects and labels, closes the project dialog of a deleted
+// project, and drops filters that point to deleted ones.
 async function loadCatalog() {
   const [{ projects }, { labels }] = await Promise.all([api.projects(), api.labels()]);
   setState({ projects, labels });
+  if (state.projectPanel && !projects.some((p) => p.id === state.projectPanel)) closeProject();
   const r = state.route;
   const ids = (xs) => xs.map((x) => String(x.id));
   const project = r.project && r.project !== '0' && !ids(projects).includes(r.project) ? '' : r.project;
@@ -124,7 +141,9 @@ async function loadMeta() {
   if (!state.meta) setState({ meta: await api.meta() });
 }
 
-const refetchAll = () => Promise.all([loadMeta().catch(() => {}), loadTasks(), loadOpenTask(), loadCatalog().catch(() => {})]);
+// Notes load after the catalog, so a deleted project closes its dialog before a load of its notes.
+const refetchAll = () =>
+  Promise.all([loadMeta().catch(() => {}), loadTasks(), loadOpenTask(), loadCatalog().catch(() => {}).then(loadNotes)]);
 
 // refresh merges calls within 50 ms into one refetch.
 let refreshTimer;
@@ -262,6 +281,22 @@ export const deleteComment = (c) => act(async () => putTask(await api.deleteComm
 
 export const saveEntity = (kind, id, body) => act(() => api[kind].save(id, body));
 export const deleteEntity = (kind, id) => act(() => api[kind].remove(id));
+
+// Project notes. The dialog reloads the notes on the refresh after each action.
+
+export function openProject(id) {
+  setState({ manage: false, projectPanel: id, notes: [] });
+  loadNotes();
+}
+// closeProject also drops the response of a notes load in flight.
+export function closeProject() {
+  notesSeq++;
+  setState({ projectPanel: null, notes: [] });
+}
+
+export const addNote = (pid, body) => act(() => api.createNote(pid, body));
+export const saveNote = (id, patch) => act(() => api.saveNote(id, patch));
+export const deleteNote = (id) => act(() => api.deleteNote(id));
 
 // countTasks returns how many tasks in all views use a project or label.
 export async function countTasks(kind, id) {
