@@ -8,7 +8,7 @@
   --text: #e2e3e6;
   --muted: #8a8f98;
   --faint: #5f636b;
-  --accent: #5e6ad2;
+  --accent: #527bde;
   --danger: #eb5757;
   --code-bg: #26282e;
   --st-backlog: #8a8f98;
@@ -16,7 +16,7 @@
   --st-progress: #f2c94c;
   --st-blocked: #eb5757;
   --st-review: #4cb782;
-  --st-done: #5e6ad2;
+  --st-done: #527bde;
   --radius: 8px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color-scheme: dark;
@@ -105,7 +105,7 @@ select.pill { padding-right: 6px; }
   flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 2px; overflow-y: auto;
   border-radius: var(--radius); min-height: 60px;
 }
-.cards.drop-over { background: rgba(94, 106, 210, 0.06); }
+.cards.drop-over { background: rgba(82, 123, 222, 0.06); }
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px;

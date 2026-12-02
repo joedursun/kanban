@@ -73,7 +73,7 @@ var Views = []string{"active", "backlog", "all"}
 
 // Palette holds the colors that new projects and labels get when the caller gives none.
 var Palette = []string{
-	"#5e6ad2", "#26b5ce", "#4cb782", "#f2c94c",
+	"#527bde", "#26b5ce", "#4cb782", "#f2c94c",
 	"#f2994a", "#eb5757", "#bb87fc", "#95a2b3",
 }
 

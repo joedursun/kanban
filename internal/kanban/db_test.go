@@ -147,7 +147,7 @@ func seedV1(t *testing.T, path string) map[string]tableRows {
 	for _, stmt := range []string{
 		string(schema),
 		"PRAGMA user_version = 1",
-		"INSERT INTO projects (id, name, color, created_at) VALUES (1, 'Kanban', '#5e6ad2', '" + seedTime + "')",
+		"INSERT INTO projects (id, name, color, created_at) VALUES (1, 'Kanban', '#527bde', '" + seedTime + "')",
 		"INSERT INTO labels (id, name, color, created_at) VALUES (1, 'backend', '#26b5ce', '" + seedTime + "')",
 		"INSERT INTO tasks (id, title, description, status, position, project_id, created_at, updated_at, completed_at) VALUES " +
 			"(1, 'Seeded one', 'first task', 'todo', 0, 1, '" + seedTime + "', '" + seedTime + "', NULL), " +

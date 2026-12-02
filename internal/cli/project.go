@@ -25,7 +25,7 @@ func (a *app) projectCmd() *cobra.Command {
 			return a.print(p, func(w io.Writer) { fmt.Fprintf(w, "added project %s\n", p.Name) })
 		}),
 	}
-	add.Flags().StringVar(&color, "color", "", "hex color such as #5e6ad2 (default: from the palette)")
+	add.Flags().StringVar(&color, "color", "", "hex color such as #527bde (default: from the palette)")
 	add.Flags().StringVar(&desc, "description", "", "motivation and scope of the project")
 	cmd.AddCommand(add, a.projectSetCmd())
 	cmd.AddCommand(a.entityCmds("projects",
@@ -65,7 +65,7 @@ func (a *app) projectSetCmd() *cobra.Command {
 		return a.print(p, func(w io.Writer) { fmt.Fprintf(w, "changed project %s\n", p.Name) })
 	})
 	cmd.Flags().StringVar(&in.Name, "name", "", "new name")
-	cmd.Flags().StringVar(&in.Color, "color", "", "hex color such as #5e6ad2")
+	cmd.Flags().StringVar(&in.Color, "color", "", "hex color such as #527bde")
 	cmd.Flags().StringVar(&desc, "description", "", "motivation and scope; an empty value clears it")
 	return cmd
 }

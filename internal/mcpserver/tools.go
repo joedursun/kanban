@@ -107,13 +107,13 @@ type checkItemsIn struct {
 type saveEntityIn struct {
 	ID    int64  `json:"id,omitempty" jsonschema:"id of an existing entry to rename or recolor"`
 	Name  string `json:"name,omitempty" jsonschema:"required on create; omit on update to keep the name"`
-	Color string `json:"color,omitempty" jsonschema:"hex color such as #5e6ad2"`
+	Color string `json:"color,omitempty" jsonschema:"hex color such as #527bde"`
 }
 
 type saveProjectIn struct {
 	ID          int64   `json:"id,omitempty" jsonschema:"id of an existing project to change"`
 	Name        string  `json:"name,omitempty" jsonschema:"required on create; omit on update to keep the name"`
-	Color       string  `json:"color,omitempty" jsonschema:"hex color such as #5e6ad2"`
+	Color       string  `json:"color,omitempty" jsonschema:"hex color such as #527bde"`
 	Description *string `json:"description,omitempty" jsonschema:"motivation and scope of the project; omit to keep it, or give an empty string to clear it"`
 }
 
@@ -286,7 +286,7 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		})
 
 	addTool(srv, "save_project", false,
-		fmt.Sprintf("Create a project, or change one when `id` is given. `name` is required only on create. A project is a named collection of tasks. `description` gives the motivation and scope of the project, in at most %d characters, and get_task returns it with each task of the project. Omit `description` to keep it. `color` is a hex value like `#5e6ad2`. The server picks a color when you omit it. Put facts that many tasks use in notes with save_project_note, not in the description.", kanban.ProjectDescriptionMax),
+		fmt.Sprintf("Create a project, or change one when `id` is given. `name` is required only on create. A project is a named collection of tasks. `description` gives the motivation and scope of the project, in at most %d characters, and get_task returns it with each task of the project. Omit `description` to keep it. `color` is a hex value like `#527bde`. The server picks a color when you omit it. Put facts that many tasks use in notes with save_project_note, not in the description.", kanban.ProjectDescriptionMax),
 		func(ctx context.Context, in saveProjectIn) (kanban.Project, error) {
 			return svc.SaveProject(ctx, kanban.ProjectInput{ID: in.ID, Name: in.Name, Color: in.Color, Description: in.Description})
 		})
