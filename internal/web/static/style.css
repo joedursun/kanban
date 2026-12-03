@@ -55,11 +55,17 @@ code {
   border: 1px solid var(--border-strong); border-radius: 999px;
   background: transparent; color: var(--text); white-space: nowrap;
 }
-.pill:hover { background: var(--hover); }
-.pill.active { background: var(--surface-2); border-color: #4a4d55; }
+.pill:hover { background-color: var(--hover); }
+.pill.active { background-color: var(--surface-2); border-color: #4a4d55; }
 .pill.ghost { border-color: transparent; color: var(--muted); }
 .pill.danger { color: var(--danger); }
-select.pill { padding-right: 6px; }
+select.pill {
+  appearance: none; -webkit-appearance: none;
+  padding-right: 28px;
+  background-image: url("chevron-down.svg");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
 .icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 22px; height: 22px; padding: 0;
