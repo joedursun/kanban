@@ -56,10 +56,19 @@ export function TaskPanel() {
     // Escape in a text field keeps the panel open, so typed text stays.
     const onKey = (e) => e.key === 'Escape' && !e.defaultPrevented && !inTextField(e) && closeTask();
     document.addEventListener('keydown', onKey);
+    // A press outside the panel closes it. A card opens its own task instead,
+    // and a dialog or toast above the panel keeps it open.
+    const onDown = (e) => {
+      if (e.button !== 0 || !e.target.isConnected || ref.current?.contains(e.target)) return;
+      if (e.target.closest('.card, .overlay, .toast')) return;
+      closeTask();
+    };
+    document.addEventListener('pointerdown', onDown);
     // On close, focus goes back to the element that opened the panel, or to the card.
     const opener = document.activeElement;
     return () => {
       document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onDown);
       const card = opener?.isConnected && opener !== document.body ? opener : document.querySelector(`.card[data-id="${id.current}"]`);
       card?.focus();
     };
