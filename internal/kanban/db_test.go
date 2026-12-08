@@ -885,6 +885,100 @@ func TestUpgradeV4AddsAttachments(t *testing.T) {
 	}
 }
 
+// seedV5 makes a version 5 database at path with raw SQL only. It returns the dump of the seeded database.
+func seedV5(t *testing.T, path string) map[string]tableRows {
+	t.Helper()
+	seedV1(t, path)
+	db := rawDB(t, path)
+	var stmts []string
+	for n := 2; n <= 5; n++ {
+		files, err := fs.Glob(migrations, fmt.Sprintf("migrations/%04d_*.sql", n))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("migration %d files = %v, %v", n, files, err)
+		}
+		body, err := fs.ReadFile(migrations, files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		stmts = append(stmts, string(body))
+	}
+	stmts = append(stmts, "PRAGMA user_version = 5")
+	for _, stmt := range stmts {
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatalf("seed: %v\n%s", err, stmt)
+		}
+	}
+	want := dump(t, db)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return want
+}
+
+// epochPattern matches the epoch of the event log: 8 lowercase hex characters.
+var epochPattern = regexp.MustCompile(`^[0-9a-f]{8}$`)
+
+// wantEventTables checks the events table, its indexes, and the one event_log row. It returns the epoch.
+func wantEventTables(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	for _, table := range []string{"events", "event_log"} {
+		if !tableExists(t, db, table) {
+			t.Fatalf("table %s is missing", table)
+		}
+	}
+	if got := dumpTable(t, db, "events", "*"); len(got.rows) != 0 ||
+		!slices.Equal(got.cols, []string{"seq", "tx_seq", "name", "created_at", "actor_kind", "actor_name", "task_id", "project_id", "prev_project_id", "data"}) {
+		t.Fatalf("events cols, rows = %v, %v", got.cols, got.rows)
+	}
+	for _, index := range []string{"events_task", "events_project", "events_prev_project", "events_created"} {
+		var n int
+		if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'events' AND name = ?", index).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("index %s count = %d, %v, want 1", index, n, err)
+		}
+	}
+	var id int
+	var epoch string
+	if err := db.QueryRowContext(t.Context(), "SELECT id, epoch FROM event_log").Scan(&id, &epoch); err != nil {
+		t.Fatalf("read event_log: %v", err)
+	}
+	if id != 1 || !epochPattern.MatchString(epoch) {
+		t.Fatalf("event_log row = %d, %q, want 1 and 8 hex characters", id, epoch)
+	}
+	if got := dumpTable(t, db, "event_log", "id").rows; len(got) != 1 {
+		t.Fatalf("event_log rows = %v, want one", got)
+	}
+	if _, err := db.ExecContext(t.Context(), "INSERT INTO event_log (id, epoch) VALUES (2, 'x')"); err == nil {
+		t.Fatal("insert of a second event_log row succeeded, want a CHECK error")
+	}
+	return epoch
+}
+
+// The real Open upgrades a version 5 database and adds the event tables.
+func TestUpgradeV5AddsEvents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	want := seedV5(t, path)
+	s := openInternal(t, path)
+
+	if v := userVersion(t, s.db); v != latestMigration(t) {
+		t.Fatalf("user_version = %d, want %d", v, latestMigration(t))
+	}
+	wantSameRows(t, s.db, want)
+	wantSeededTasks(t, s)
+	wantEventTables(t, s.db)
+	if got := backups(t, path, "v5-*"); len(got) != 1 {
+		t.Fatalf("v5 backups = %v, want one", got)
+	}
+}
+
+// A new database gets the event tables. Each database file gets its own epoch.
+func TestNewDatabaseHasEventTables(t *testing.T) {
+	a := openInternal(t, filepath.Join(t.TempDir(), "a.db"))
+	b := openInternal(t, filepath.Join(t.TempDir(), "b.db"))
+	if wantEventTables(t, a.db) == wantEventTables(t, b.db) {
+		t.Fatal("two new databases have the same epoch")
+	}
+}
+
 // DeleteTask removes the comments of the task through the foreign key cascade.
 func TestDeleteTaskRemovesComments(t *testing.T) {
 	s := openInternal(t, filepath.Join(t.TempDir(), "k.db"))
