@@ -33,6 +33,9 @@ func (a *app) serveCmd() *cobra.Command {
 		Short: "Run the web UI, REST API, and MCP endpoint",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if a.as != "" {
+				return errors.New("serve does not take --as: REST writes as user, and /mcp takes the agent name from the Kanban-Actor header")
+			}
 			ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 			if err != nil {
 				return portError(port)

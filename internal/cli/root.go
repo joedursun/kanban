@@ -50,7 +50,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	root.PersistentFlags().StringVar(&a.db, "db", defaultDB(), "database file (default $KANBAN_DB, then ~/.kanban/kanban.db)")
 	root.PersistentFlags().BoolVar(&a.asJSON, "json", false, "print JSON in place of text")
-	root.PersistentFlags().StringVar(&a.as, "as", "", "actor of writes: user, agent or agent:NAME (default $KANBAN_ACTOR, then user)")
+	root.PersistentFlags().StringVar(&a.as, "as", "", "actor of writes: user, agent, agent:NAME or NAME (default $KANBAN_ACTOR, then user)")
 	root.AddCommand(a.serveCmd(), a.mcpCmd(), a.taskCmd(), a.projectCmd(), a.noteCmd(), a.labelCmd(), a.versionCmd())
 	root.SetArgs(args)
 	root.SetOut(stdout)

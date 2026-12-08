@@ -39,7 +39,7 @@ func (a Actor) Validate() error {
 	return nil
 }
 
-// ParseActor parses "user", "agent" or "agent:NAME" and validates the result.
+// ParseActor parses "user", "agent", "agent:NAME" or a bare agent NAME and validates the result.
 func ParseActor(v string) (Actor, error) {
 	var a Actor
 	switch kind, name, named := strings.Cut(v, ":"); {
@@ -49,8 +49,10 @@ func ParseActor(v string) (Actor, error) {
 		a = AgentActor(DefaultAgentName)
 	case named && kind == string(AuthorAgent):
 		a = AgentActor(name)
+	case !named:
+		a = AgentActor(v)
 	default:
-		return Actor{}, invalid("actor", "invalid actor %q, valid forms: user, agent, agent:NAME", v)
+		return Actor{}, invalid("actor", "invalid actor %q, valid forms: user, agent, agent:NAME, NAME", v)
 	}
 	if err := a.Validate(); err != nil {
 		return Actor{}, err

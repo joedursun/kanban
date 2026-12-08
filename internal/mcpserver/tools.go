@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/joedursun/kanban/internal/kanban"
 )
 
@@ -47,6 +45,11 @@ type taskRefIn struct {
 	Task string `json:"task" jsonschema:"task key such as K-12, or the number 12"`
 }
 
+type deleteTaskIn struct {
+	taskRefIn
+	actorIn
+}
+
 type newChecklistIn struct {
 	Title   string   `json:"title,omitempty"`
 	Ordered bool     `json:"ordered,omitempty" jsonschema:"true when the items must be done from the top down"`
@@ -62,6 +65,7 @@ type createTaskIn struct {
 	Labels      []string         `json:"labels,omitempty" jsonschema:"label names; a new name creates the label"`
 	Links       []string         `json:"links,omitempty" jsonschema:"pull request URLs, Linear ticket URLs, ticket IDs such as PRO-1256, or other URLs"`
 	Checklists  []newChecklistIn `json:"checklists,omitempty"`
+	actorIn
 }
 
 type updateTaskIn struct {
@@ -72,6 +76,7 @@ type updateTaskIn struct {
 	Assignee    *kanban.Author `json:"assignee,omitempty" jsonschema:"user or agent"`
 	Labels      *[]string      `json:"labels,omitempty" jsonschema:"the full list of label names"`
 	Links       *[]string      `json:"links,omitempty" jsonschema:"the full list of links"`
+	actorIn
 }
 
 type moveTaskIn struct {
@@ -79,6 +84,7 @@ type moveTaskIn struct {
 	Status string `json:"status,omitempty" jsonschema:"target column; omit to keep the status"`
 	Before string `json:"before,omitempty" jsonschema:"key of a task in the target column to put this task above"`
 	After  string `json:"after,omitempty" jsonschema:"key of a task in the target column to put this task below"`
+	actorIn
 }
 
 type saveChecklistIn struct {
@@ -87,36 +93,43 @@ type saveChecklistIn struct {
 	Title       *string             `json:"title,omitempty" jsonschema:"omit on edit to keep the title"`
 	Ordered     *bool               `json:"ordered,omitempty" jsonschema:"true when the items must be done from the top down; omit on edit to keep it"`
 	Items       *[]kanban.ItemInput `json:"items,omitempty" jsonschema:"the complete item list in order; an item with no id is new; omit on edit to keep the items, or give [] to remove them all"`
+	actorIn
 }
 
 type addCommentIn struct {
 	Task    string `json:"task" jsonschema:"task key such as K-12, or the number 12"`
 	Body    string `json:"body" jsonschema:"comment text"`
 	ReplyTo int64  `json:"reply_to,omitempty" jsonschema:"id of a comment from get_task; omit to start a new thread"`
+	actorIn
 }
 
 type editCommentIn struct {
 	CommentID int64  `json:"comment_id" jsonschema:"id of one of your comments from get_task"`
 	Body      string `json:"body" jsonschema:"the new comment text"`
+	actorIn
 }
 
 type commentRefIn struct {
 	CommentID int64 `json:"comment_id" jsonschema:"id of one of your comments from get_task"`
+	actorIn
 }
 
 type checklistRefIn struct {
 	ChecklistID int64 `json:"checklist_id"`
+	actorIn
 }
 
 type checkItemsIn struct {
 	ItemIDs []int64 `json:"item_ids" jsonschema:"item ids from get_task, from the top down"`
 	Done    *bool   `json:"done,omitempty" jsonschema:"false to uncheck; default true"`
+	actorIn
 }
 
 type saveEntityIn struct {
 	ID    int64  `json:"id,omitempty" jsonschema:"id of an existing entry to rename or recolor"`
 	Name  string `json:"name,omitempty" jsonschema:"required on create; omit on update to keep the name"`
 	Color string `json:"color,omitempty" jsonschema:"hex color such as #527bde"`
+	actorIn
 }
 
 type saveProjectIn struct {
@@ -124,6 +137,7 @@ type saveProjectIn struct {
 	Name        string  `json:"name,omitempty" jsonschema:"required on create; omit on update to keep the name"`
 	Color       string  `json:"color,omitempty" jsonschema:"hex color such as #527bde"`
 	Description *string `json:"description,omitempty" jsonschema:"motivation and scope of the project; omit to keep it, or give an empty string to clear it"`
+	actorIn
 }
 
 type listNotesIn struct {
@@ -138,10 +152,12 @@ type saveNoteIn struct {
 	Title   *string `json:"title,omitempty" jsonschema:"one line that states the fact; required on create"`
 	Body    *string `json:"body,omitempty" jsonschema:"the detail and the source link"`
 	Pinned  *bool   `json:"pinned,omitempty" jsonschema:"true only if a task can cause damage without this note; default false"`
+	actorIn
 }
 
 type noteRefIn struct {
 	NoteID int64 `json:"note_id" jsonschema:"id of the note to delete"`
+	actorIn
 }
 
 type projectRefIn struct {
@@ -181,8 +197,8 @@ func optionalRef(ref string) (*int64, error) {
 	return &id, err
 }
 
-func addTools(srv *mcp.Server, svc *kanban.Service) {
-	addTool(srv, "list_tasks", true,
+func addTools(ts *toolSet, svc *kanban.Service) {
+	addTool(ts, "list_tasks", true,
 		"List tasks on the board as summaries with status, project, labels, links, and checklist progress. `view` is `active` (default: todo, in_progress, blocked, in_review, and tasks done in the last 14 days), `backlog`, or `all`. `assignee` is `user` or `agent`, and `assignee: agent` lists your queue in board order. `query` matches title, description, and link labels, and a task key such as K-12 also matches that one task. So a Linear ticket ID such as PRO-1256 finds every task linked to that ticket. Use get_task to read checklists.",
 		func(ctx context.Context, in listTasksIn) (TaskList, error) {
 			f := kanban.TaskFilter{View: in.View, Project: in.Project, Labels: in.Labels, Assignee: in.Assignee, Query: in.Query}
@@ -193,13 +209,13 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 			return TaskList{Tasks: tasks}, err
 		})
 
-	addTool(srv, "get_task", true,
+	addTool(ts, "get_task", true,
 		"Read one task with its description, links, all checklists, and comments. `comments` is a list of threads, oldest first. Each thread has `replies`, and each comment has `author` (`user` or `agent`). Each checklist has `ordered` and `next_item_id`. Each item has `id`, `done`, and `blocked`. Call this before you edit a task or its checklists. For a task with a project, `project_context` has the project `description`, `pinned_notes` in full, and `other_notes` with the `id` and `title` of each other note. A note title states a fact. Call list_project_notes with `ids` to read the other notes that apply to your work. A `[name](/api/attachments/N)` reference in the text is a file that the user attached.",
 		func(ctx context.Context, in taskRefIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) { return svc.GetTask(ctx, id) })
 		})
 
-	addTool(srv, "create_task", false,
+	addTool(ts, "create_task", false,
 		"Create a task at the bottom of a column. `status` defaults to `todo`. "+validStatuses+" `assignee` is `user` (default) or `agent`. `project` is an existing project name or id. `labels` are names, and a new name creates the label. `links` are pull request URLs, Linear ticket URLs, bare ticket IDs like PRO-1256, or other URLs. You can include checklists in the same call. Set `ordered` to true when the items must be done in sequence. To break a ticket into tasks, call this once per task and put the ticket ID in `links` of each.",
 		func(ctx context.Context, in createTaskIn) (kanban.Task, error) {
 			ct := kanban.CreateTaskInput{Title: in.Title, Description: in.Description, Status: kanban.Status(in.Status),
@@ -214,7 +230,7 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 			return svc.CreateTask(ctx, ct)
 		})
 
-	addTool(srv, "update_task", false,
+	addTool(ts, "update_task", false,
 		"Change fields of a task. Fields you omit do not change. `labels` and `links` replace the full list, so include the entries you want to keep. An empty `project` string removes the task from its project. `assignee` is `user` or `agent`. This tool does not change status. Use move_task for that.",
 		func(ctx context.Context, in updateTaskIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) {
@@ -223,7 +239,7 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 			})
 		})
 
-	addTool(srv, "move_task", false,
+	addTool(ts, "move_task", false,
 		"Change the status of a task, its position in the column, or both. "+validStatuses+" With no `before` or `after`, the task goes to the bottom of the target column. `before` and `after` are task keys in the target column. Give at most one. The done column sorts by completion time, so a move to done takes no `before` or `after`. A move to blocked, in_review, or done assigns the task to the user.",
 		func(ctx context.Context, in moveTaskIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) {
@@ -239,9 +255,9 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 			})
 		})
 
-	addTool(srv, "delete_task", false,
+	addTool(ts, "delete_task", false,
 		"Permanently delete a task with its checklists, links, and comments. This cannot be undone. Move the task to `done` if the work is complete.",
-		func(ctx context.Context, in taskRefIn) (Deleted, error) {
+		func(ctx context.Context, in deleteTaskIn) (Deleted, error) {
 			id, err := kanban.ParseTaskRef(in.Task)
 			if err == nil {
 				err = svc.DeleteTask(ctx, id)
@@ -249,7 +265,7 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 			return Deleted{Deleted: kanban.TaskKey(id)}, err
 		})
 
-	addTool(srv, "save_checklist", false,
+	addTool(ts, "save_checklist", false,
 		"Create a checklist or change one. To create, give `task` and no `checklist_id`. To edit, give `checklist_id` and the fields to change. On edit, each of `title`, `ordered`, and `items` that you omit keeps its stored value. `items` is the complete item list in the order you want. An item with `id` is kept with its done state. An item with no `id` is added. An existing item you leave out of `items` is deleted, and `items: []` deletes all items. `ordered: true` means items must be completed from the top down. This tool does not mark items done. Use check_items for that.",
 		func(ctx context.Context, in saveChecklistIn) (kanban.Task, error) {
 			switch {
@@ -263,39 +279,39 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 			}
 		})
 
-	addTool(srv, "delete_checklist", false,
+	addTool(ts, "delete_checklist", false,
 		"Delete a checklist and all its items. This cannot be undone.",
 		func(ctx context.Context, in checklistRefIn) (kanban.Task, error) {
 			return svc.DeleteChecklist(ctx, in.ChecklistID)
 		})
 
-	addTool(srv, "check_items", false,
+	addTool(ts, "check_items", false,
 		"Mark checklist items done, or not done when `done` is false. `done` defaults to true. Item ids come from get_task. In an ordered checklist, an item is blocked until every item above it is done, and a call that marks a blocked item fails with a message that names the blocking item. To complete several items of an ordered checklist in one call, list the ids from the top down. If one item fails, no item changes.",
 		func(ctx context.Context, in checkItemsIn) (kanban.Task, error) {
 			return svc.SetItemsDone(ctx, in.ItemIDs, in.Done == nil || *in.Done)
 		})
 
-	addTool(srv, "add_comment", false,
+	addTool(ts, "add_comment", false,
 		"Add a comment to a task as the agent. To reply, give `reply_to` with the id of a comment from get_task. A reply to a reply joins the same thread. Use comments for notes to the user, such as progress, questions, or the reason for a change. Call edit_comment or delete_comment to change or remove your own comments. A `[name](/api/attachments/N)` reference in a comment is a file that the user attached.",
 		func(ctx context.Context, in addCommentIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) {
-				return svc.AddComment(agentCtx(ctx), id, kanban.CommentInput{Body: in.Body, ParentID: in.ReplyTo})
+				return svc.AddComment(ctx, id, kanban.CommentInput{Body: in.Body, ParentID: in.ReplyTo})
 			})
 		})
 
-	addTool(srv, "edit_comment", false,
+	addTool(ts, "edit_comment", false,
 		"Replace the text of a comment and mark it edited. `comment_id` comes from get_task. You can edit only your own comments, which have `author` agent.",
 		func(ctx context.Context, in editCommentIn) (kanban.Task, error) {
-			return svc.EditComment(agentCtx(ctx), in.CommentID, in.Body)
+			return svc.EditComment(ctx, in.CommentID, in.Body)
 		})
 
-	addTool(srv, "delete_comment", false,
+	addTool(ts, "delete_comment", false,
 		"Permanently delete a comment. This cannot be undone. `comment_id` comes from get_task. You can delete only your own comments, which have `author` agent. The delete of a top-level comment also deletes all its replies, including replies by the user.",
 		func(ctx context.Context, in commentRefIn) (kanban.Task, error) {
-			return svc.DeleteComment(agentCtx(ctx), in.CommentID)
+			return svc.DeleteComment(ctx, in.CommentID)
 		})
 
-	addTool(srv, "list_projects_and_labels", true,
+	addTool(ts, "list_projects_and_labels", true,
 		"List all projects with their descriptions and open task counts, all labels, and the valid statuses. Call this to find the exact project and label names before you create or filter tasks.",
 		func(ctx context.Context, _ struct{}) (Catalog, error) {
 			projects, err := svc.ListProjects(ctx)
@@ -306,26 +322,26 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 			return Catalog{Projects: projects, Labels: labels, Statuses: kanban.StatusList()}, err
 		})
 
-	addTool(srv, "save_project", false,
+	addTool(ts, "save_project", false,
 		fmt.Sprintf("Create a project, or change one when `id` is given. `name` is required only on create. A project is a named collection of tasks. `description` gives the motivation and scope of the project, in at most %d characters, and get_task returns it with each task of the project. Omit `description` to keep it. `color` is a hex value like `#527bde`. The server picks a color when you omit it. Put facts that many tasks use in notes with save_project_note, not in the description.", kanban.ProjectDescriptionMax),
 		func(ctx context.Context, in saveProjectIn) (kanban.Project, error) {
 			return svc.SaveProject(ctx, kanban.ProjectInput{ID: in.ID, Name: in.Name, Color: in.Color, Description: in.Description})
 		})
 
-	addTool(srv, "get_project", true,
+	addTool(ts, "get_project", true,
 		"Read the description of a project, its pinned notes in full, and the `id` and `title` of each other note. It is the `project_context` block of get_task. Call it when you plan work for a project and have no task yet.",
 		func(ctx context.Context, in projectRefIn) (kanban.ProjectContext, error) {
 			return svc.GetProjectContext(ctx, in.Project)
 		})
 
-	addTool(srv, "list_project_notes", true,
+	addTool(ts, "list_project_notes", true,
 		fmt.Sprintf("Read full notes of a project. Give `ids` or `query`, not both. `ids` are note ids from `other_notes` of get_task or get_project. `query` is a list of words. It matches whole words in the title or body, and a word of 4 or more letters also matches the start of a longer word. It returns at most %d notes, and notes that match more words come first. Read the note titles first, in get_task for a task or in get_project with no task, then fetch only the notes that apply. With neither `ids` nor `query`, it returns every note of the project in full; use that when you merge notes.", kanban.NoteSearchMax),
 		func(ctx context.Context, in listNotesIn) (NoteList, error) {
 			notes, err := svc.ListNotes(ctx, in.Project, kanban.NoteFilter{Query: in.Query, IDs: in.IDs})
 			return NoteList{Notes: notes}, err
 		}, param{"query", searchRule})
 
-	addTool(srv, "save_project_note", false,
+	addTool(ts, "save_project_note", false,
 		fmt.Sprintf("Create a project note or change one. To create, give `project` and `title`. To edit, give `note_id` and the fields to change; fields you omit keep their stored value. A note holds one fact that many tasks of the project use, such as a constraint, a closed decision, or the path of a plan file. `title` is one line of at most %d characters and states the fact, for example \"Postgres 15 is the minimum version\", not \"Database version\". `body` has at most %d characters. Put the source link in `body`. Set `pinned` to true only if a task can cause damage without the note, because get_task returns each pinned note in full. A project has at most %d pinned notes. A write that goes over the limit fails; unpin or merge a note first. Before you add a note, check the titles in get_task or get_project and edit the note that has the fact.",
 			kanban.NoteTitleMax, kanban.NoteBodyMax, kanban.PinnedNotesMax),
 		func(ctx context.Context, in saveNoteIn) (kanban.Note, error) {
@@ -340,20 +356,15 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 			}
 		})
 
-	addTool(srv, "delete_project_note", false,
+	addTool(ts, "delete_project_note", false,
 		"Permanently delete a project note. This cannot be undone. Delete a note when its fact is no longer true, or after you merge it into another note.",
 		func(ctx context.Context, in noteRefIn) (Deleted, error) {
 			return Deleted{Deleted: "note " + strconv.FormatInt(in.NoteID, 10)}, svc.DeleteNote(ctx, in.NoteID)
 		})
 
-	addTool(srv, "save_label", false,
+	addTool(ts, "save_label", false,
 		"Create a label, or rename or recolor one when `id` is given. `name` is required only on create. You do not need this before create_task, because an unknown label name there creates the label.",
 		func(ctx context.Context, in saveEntityIn) (kanban.Label, error) {
 			return svc.SaveLabel(ctx, kanban.LabelInput{ID: in.ID, Name: in.Name, Color: in.Color})
 		})
-}
-
-// agentCtx sets the default agent as the actor of an MCP write.
-func agentCtx(ctx context.Context) context.Context {
-	return kanban.WithActor(ctx, kanban.AgentActor(kanban.DefaultAgentName))
 }

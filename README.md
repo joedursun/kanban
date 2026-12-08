@@ -52,6 +52,8 @@ If you would rather not keep a server running, Claude Code can start the MCP ser
 claude mcp add --scope user kanban -- kanban mcp
 ```
 
+MCP writes record the agent name `agent`. To use a different name, start the stdio server with `kanban mcp --actor NAME` or set `KANBAN_ACTOR`. Over HTTP, send the header `Kanban-Actor: NAME`. A write tool also takes an optional `actor` argument that replaces the name for one call.
+
 Then assign a task to the agent in the UI and ask Claude Code to work its kanban queue.
 
 ## What is on the board

@@ -54,7 +54,7 @@ func New(svc *kanban.Service, opts Options) (*Server, error) {
 
 	mux := http.NewServeMux()
 	s.routes(mux)
-	mux.Handle("/mcp", mcpserver.NewHandler(mcpserver.New(svc, kanban.Version)))
+	mux.Handle("/mcp", mcpserver.NewHandler(svc, kanban.Version))
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.Handle("GET /static/", staticFiles(s.static))
 	s.handler = hostCheck(crossOrigin(asUser(mux)))
@@ -62,7 +62,7 @@ func New(svc *kanban.Service, opts Options) (*Server, error) {
 }
 
 // asUser sets the user actor on each request. REST has no auth, so the actor is always user/user.
-// An MCP tool that needs an agent actor sets it on its own context.
+// Each /mcp write tool replaces it with an agent actor.
 func asUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r.WithContext(kanban.WithActor(r.Context(), kanban.UserActor())))
