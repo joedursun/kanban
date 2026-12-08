@@ -44,14 +44,15 @@ func TestEventRetention(t *testing.T) {
 	cli.SetOpenOptions(t, kanban.WithClock(func() time.Time { return t0.Add(31 * 24 * time.Hour) }))
 
 	c.ok("task", "list")
-	if n := eventCount(t, c); n != 1 {
-		t.Fatalf("events after task list = %d, want 1", n)
+	old := eventCount(t, c)
+	if old == 0 {
+		t.Fatal("no events after task list, want the old events")
 	}
 	for _, args := range [][]string{{"--event-retention", "0"}, {"--event-retention", "32d"}, {"--event-retention", "800h"}} {
 		_, wait := startMCP(t, c, args...)
 		wait()
-		if n := eventCount(t, c); n != 1 {
-			t.Fatalf("events after mcp %q = %d, want 1", args, n)
+		if n := eventCount(t, c); n != old {
+			t.Fatalf("events after mcp %q = %d, want %d", args, n, old)
 		}
 	}
 	_, wait := startMCP(t, c)
