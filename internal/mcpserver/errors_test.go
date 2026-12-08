@@ -42,6 +42,7 @@ func TestToolErrors(t *testing.T) {
 		t.Fatalf("AddComment: %v", err)
 	}
 	userComment := withComment.Comments[0].ID
+	agentComment := callTask(t, cs, "add_comment", map[string]any{"task": task.Key, "body": "by the agent"}).Comments[1].ID
 	// Kanban has the most pinned notes it can have.
 	if _, err := svc.SaveProject(t.Context(), kanban.ProjectInput{Name: "Kanban"}); err != nil {
 		t.Fatalf("SaveProject: %v", err)
@@ -90,7 +91,7 @@ func TestToolErrors(t *testing.T) {
 		{"edit_comment unknown comment_id", "edit_comment",
 			map[string]any{"comment_id": 999, "body": "x"}, "comment 999 not found"},
 		{"edit_comment empty body", "edit_comment",
-			map[string]any{"comment_id": userComment, "body": " "}, ""},
+			map[string]any{"comment_id": agentComment, "body": " "}, "body is empty"},
 		{"edit_comment user comment", "edit_comment",
 			map[string]any{"comment_id": userComment, "body": "x"}, "only its own comments"},
 		{"delete_comment unknown comment_id", "delete_comment",

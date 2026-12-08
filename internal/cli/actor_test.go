@@ -40,6 +40,8 @@ func TestCLIActor(t *testing.T) {
 		{"default", "", nil, kanban.UserActor()},
 		{"flag", "", []string{"--as", "agent:worker-1"}, worker1},
 		{"flag agent", "", []string{"--as", "agent"}, kanban.AgentActor(kanban.DefaultAgentName)},
+		{"flag bare name", "", []string{"--as", "worker-1"}, worker1},
+		{"env bare name", "worker-2", nil, worker2},
 		{"env", "agent:worker-2", nil, worker2},
 		{"env user", "user", nil, kanban.UserActor()},
 		{"flag over env", "agent:worker-2", []string{"--as", "agent:worker-1"}, worker1},
@@ -61,7 +63,7 @@ func TestCLIActorInvalid(t *testing.T) {
 	c := newCLI(t)
 	for _, tt := range []struct{ env, flag string }{
 		{"", "agent:user"},
-		{"", "bot"},
+		{"", "Bot"},
 		{"agent:Bad", ""},
 		{"agent:worker-1", "agent:"},
 	} {
