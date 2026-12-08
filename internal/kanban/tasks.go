@@ -26,7 +26,7 @@ FROM tasks t LEFT JOIN projects p ON p.id = t.project_id`
 var taskOrder = " ORDER BY " + statusRank +
 	", CASE WHEN t.status = 'done' THEN t.completed_at END DESC, t.position, t.id DESC"
 
-// ListTasks returns task summaries with no checklists, sorted by status order, then position.
+// ListTasks returns tasks with no checklists or comments, sorted by status order, then position.
 func (s *Service) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	var tasks []Task
 	err := s.readTx(ctx, func(tx *txn) error {

@@ -113,6 +113,12 @@ func TestListToolsAndAnnotations(t *testing.T) {
 	if desc := tools["list_tasks"].Description; !strings.Contains(desc, "lists your queue") {
 		t.Fatalf("list_tasks description does not name the agent queue: %q", desc)
 	}
+	// One sentence states that get_task returns the description.
+	if desc := tools["list_tasks"].Description; !slices.ContainsFunc(strings.Split(desc, ". "), func(s string) bool {
+		return strings.Contains(s, "get_task") && strings.Contains(s, "description")
+	}) {
+		t.Fatalf("list_tasks description does not state that get_task returns the description: %q", desc)
+	}
 	if desc := tools["move_task"].Description; !strings.Contains(desc, "assigns the task to the user") {
 		t.Fatalf("move_task description does not state the hand-back: %q", desc)
 	}
@@ -251,11 +257,6 @@ func TestToolOutputs(t *testing.T) {
 	list := structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{}))
 	if len(list.Tasks) != 2 {
 		t.Fatalf("list_tasks = %+v", list)
-	}
-	for _, task := range list.Tasks {
-		if task.Checklists != nil {
-			t.Fatalf("list_tasks task %s has checklists", task.Key)
-		}
 	}
 
 	cat := structured[mcpserver.Catalog](t, callOK(t, cs, "list_projects_and_labels", map[string]any{}))
@@ -406,8 +407,8 @@ func TestAddComment(t *testing.T) {
 		t.Fatalf("get_task comments, count = %+v, %d", task.Comments, task.CommentCount)
 	}
 	list := structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{}))
-	if len(list.Tasks) != 1 || list.Tasks[0].CommentCount != 2 || list.Tasks[0].Comments != nil {
-		t.Fatalf("list_tasks = %+v, want count 2 and no comments", list.Tasks)
+	if len(list.Tasks) != 1 || list.Tasks[0].CommentCount != 2 {
+		t.Fatalf("list_tasks = %+v, want count 2", list.Tasks)
 	}
 
 	tools := listTools(t, cs)
@@ -478,5 +479,107 @@ func TestSaveEntityWithoutName(t *testing.T) {
 		if msg := callErr(t, cs, tool, map[string]any{"color": "#000000"}); !strings.Contains(msg, "name is empty") {
 			t.Fatalf("%s with no id and no name: %q", tool, msg)
 		}
+	}
+}
+
+// summaryKeys are the keys of a task in a list_tasks result.
+var summaryKeys = []string{"assignee", "checklist_progress", "comment_count", "completed_at", "id", "key", "labels", "links", "position", "project", "status", "title"}
+
+// createFullTask creates a task with the project, two labels, two links and the description.
+// The project must exist.
+func createFullTask(t *testing.T, cs *mcp.ClientSession, project, title, desc string) kanban.Task {
+	t.Helper()
+	return callTask(t, cs, "create_task", map[string]any{
+		"title": title, "description": desc, "project": project, "labels": []string{"backend", "urgent"},
+		"links": []string{"https://linear.app/acme/issue/PRO-1256/rollout", "https://github.com/acme/api/pull/238"},
+	})
+}
+
+// listTaskMaps calls list_tasks and decodes the tasks as maps.
+func listTaskMaps(t *testing.T, cs *mcp.ClientSession, args map[string]any) (*mcp.CallToolResult, []map[string]any) {
+	t.Helper()
+	res := callOK(t, cs, "list_tasks", args)
+	return res, structured[map[string][]map[string]any](t, res)["tasks"]
+}
+
+func TestListTasksSummaryKeys(t *testing.T) {
+	_, cs := newSession(t)
+	callOK(t, cs, "save_project", map[string]any{"name": "Kanban"})
+	desc := strings.TrimSpace(strings.Repeat("The long description of the task. ", 40))
+	task := createFullTask(t, cs, "Kanban", "Summary", desc)
+	callOK(t, cs, "save_checklist", map[string]any{"task": task.Key, "title": "c", "items": []any{map[string]any{"text": "a"}}})
+	callOK(t, cs, "add_comment", map[string]any{"task": task.Key, "body": "a comment"})
+
+	res, tasks := listTaskMaps(t, cs, map[string]any{})
+	if len(tasks) != 1 {
+		t.Fatalf("list_tasks = %v", tasks)
+	}
+	got := tasks[0]
+	keys := make([]string, 0, len(got))
+	for k := range got {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if !slices.Equal(keys, summaryKeys) {
+		t.Fatalf("list_tasks keys = %v, want %v", keys, summaryKeys)
+	}
+	if got["project"] != "Kanban" {
+		t.Fatalf("project = %#v, want the name Kanban", got["project"])
+	}
+	if a, b := mustJSON(t, got["labels"]), `["backend","urgent"]`; a != b {
+		t.Fatalf("labels = %s, want %s", a, b)
+	}
+	if links, _ := got["links"].([]any); len(links) != 2 {
+		t.Fatalf("links = %v, want 2", got["links"])
+	}
+	if a, b := mustJSON(t, got["checklist_progress"]), `{"done":0,"total":1}`; a != b {
+		t.Fatalf("checklist_progress = %s, want %s", a, b)
+	}
+	if got["comment_count"] != float64(1) {
+		t.Fatalf("comment_count = %v, want 1", got["comment_count"])
+	}
+	if strings.Contains(text(res), "long description") {
+		t.Fatal("list_tasks text contains the description")
+	}
+
+	full := callTask(t, cs, "get_task", map[string]any{"task": task.Key})
+	if full.Description != desc {
+		t.Fatalf("get_task description = %q, want %q", full.Description, desc)
+	}
+}
+
+func TestListTasksQueryMatchesDescription(t *testing.T) {
+	_, cs := newSession(t)
+	callTask(t, cs, "create_task", map[string]any{"title": "Other", "description": "a horse"})
+	want := callTask(t, cs, "create_task", map[string]any{"title": "Striped", "description": "This task is about a zebra."})
+
+	res, tasks := listTaskMaps(t, cs, map[string]any{"query": "zebra"})
+	if len(tasks) != 1 || tasks[0]["key"] != want.Key {
+		t.Fatalf("list_tasks query zebra = %v, want %s", tasks, want.Key)
+	}
+	if data := mustJSON(t, res.StructuredContent); strings.Contains(data, `"description"`) {
+		t.Fatalf("list_tasks result has a description: %s", data)
+	}
+}
+
+// An unfiltered list of a full board stays small.
+func TestListTasksSizeLimit(t *testing.T) {
+	_, cs := newSession(t)
+	callOK(t, cs, "save_project", map[string]any{"name": "Kanban"})
+	line := strings.Repeat("x", 99) + "\n"
+	desc := strings.Repeat(line, 80)
+	for i := range 36 {
+		createFullTask(t, cs, "Kanban", fmt.Sprintf("Task number %d", i+1), desc)
+	}
+
+	res, tasks := listTaskMaps(t, cs, map[string]any{"view": "all"})
+	if len(tasks) != 36 {
+		t.Fatalf("list_tasks returned %d tasks, want 36", len(tasks))
+	}
+	if n := len(text(res)); n >= 20000 {
+		t.Fatalf("list_tasks text is %d characters, want less than 20000", n)
+	}
+	if n := len(mustJSON(t, res.StructuredContent)); n >= 20000 {
+		t.Fatalf("list_tasks structured content is %d characters, want less than 20000", n)
 	}
 }

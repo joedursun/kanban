@@ -87,6 +87,8 @@ The MCP server sends the agent its instructions when it connects, so you do not 
 
 A move to Blocked, In Review, or Done assigns the task back to you. Your side of the loop is short. Read the comment, reply, and click the assignee chip to send the task back, or drag it to Done.
 
+`list_tasks` returns summaries: id, key, title, status, assignee, position, project and label names, links, checklist progress, comment count and completion time. It omits the description, so the agent reads a task with `get_task`.
+
 The agent can also create tasks, split a ticket into several tasks, check off checklist items, and write project notes when a decision closes. The tool descriptions in [internal/mcpserver/tools.go](internal/mcpserver/tools.go) are the full reference.
 
 ## Coordinator agents

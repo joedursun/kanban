@@ -4,13 +4,53 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/joedursun/kanban/internal/kanban"
 )
 
 // TaskList is the output of list_tasks.
 type TaskList struct {
-	Tasks []kanban.Task `json:"tasks"`
+	Tasks []TaskSummary `json:"tasks"`
+}
+
+// TaskSummary is a task in list_tasks. It has no description, checklists or comments.
+type TaskSummary struct {
+	ID                int64           `json:"id"` // events refer to a task by this id
+	Key               string          `json:"key"`
+	Title             string          `json:"title"`
+	Status            kanban.Status   `json:"status"`
+	Assignee          kanban.Author   `json:"assignee"`
+	Position          int             `json:"position"`
+	Project           string          `json:"project,omitempty"` // project name
+	Labels            []string        `json:"labels"`            // label names, never nil
+	Links             []kanban.Link   `json:"links"`
+	ChecklistProgress kanban.Progress `json:"checklist_progress"`
+	CommentCount      int             `json:"comment_count"`
+	CompletedAt       *time.Time      `json:"completed_at"`
+}
+
+func summarize(t kanban.Task) TaskSummary {
+	s := TaskSummary{
+		ID:                t.ID,
+		Key:               t.Key,
+		Title:             t.Title,
+		Status:            t.Status,
+		Assignee:          t.Assignee,
+		Position:          t.Position,
+		Labels:            make([]string, len(t.Labels)),
+		Links:             t.Links,
+		ChecklistProgress: t.ChecklistProgress,
+		CommentCount:      t.CommentCount,
+		CompletedAt:       t.CompletedAt,
+	}
+	if t.Project != nil {
+		s.Project = t.Project.Name
+	}
+	for i, l := range t.Labels {
+		s.Labels[i] = l.Name
+	}
+	return s
 }
 
 // Catalog is the output of list_projects_and_labels.
@@ -199,14 +239,21 @@ func optionalRef(ref string) (*int64, error) {
 
 func addTools(ts *toolSet, svc *kanban.Service) {
 	addTool(ts, "list_tasks", true,
-		"List tasks on the board as summaries with status, project, labels, links, and checklist progress. `view` is `active` (default: todo, in_progress, blocked, in_review, and tasks done in the last 14 days), `backlog`, or `all`. `assignee` is `user` or `agent`, and `assignee: agent` lists your queue in board order. `query` matches title, description, and link labels, and a task key such as K-12 also matches that one task. So a Linear ticket ID such as PRO-1256 finds every task linked to that ticket. Use get_task to read checklists.",
+		"List tasks on the board as summaries. A summary has `id`, `key`, `title`, `status`, `assignee`, `position`, the project name in `project` if the task has a project, the label names in `labels`, `links`, `checklist_progress`, `comment_count`, and `completed_at`. `view` is `active` (default: todo, in_progress, blocked, in_review, and tasks done in the last 14 days), `backlog`, or `all`. `assignee` is `user` or `agent`, and `assignee: agent` lists your queue in board order. `query` matches title, description, and link labels, and a task key such as K-12 also matches that one task. So a Linear ticket ID such as PRO-1256 finds every task linked to that ticket. A summary has no description, so call get_task to read the description, checklists, and comments.",
 		func(ctx context.Context, in listTasksIn) (TaskList, error) {
 			f := kanban.TaskFilter{View: in.View, Project: in.Project, Labels: in.Labels, Assignee: in.Assignee, Query: in.Query}
 			for _, st := range in.Status {
 				f.Status = append(f.Status, kanban.Status(st))
 			}
 			tasks, err := svc.ListTasks(ctx, f)
-			return TaskList{Tasks: tasks}, err
+			if err != nil {
+				return TaskList{}, err
+			}
+			out := TaskList{Tasks: make([]TaskSummary, len(tasks))}
+			for i, t := range tasks {
+				out.Tasks[i] = summarize(t)
+			}
+			return out, nil
 		})
 
 	addTool(ts, "get_task", true,
