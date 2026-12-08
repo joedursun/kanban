@@ -84,15 +84,21 @@ func TestAddComment(t *testing.T) {
 func TestCommentAuthor(t *testing.T) {
 	s := newService(t)
 	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "x"})
-	got := mustComment(t, s, task.ID, kanban.CommentInput{Body: "from agent", Author: kanban.AuthorAgent})
-	if got.Comments[0].Author != kanban.AuthorAgent {
-		t.Fatalf("author = %q, want agent", got.Comments[0].Author)
+	agentCtx := kanban.WithActor(t.Context(), kanban.AgentActor("worker-1"))
+	got, err := s.AddComment(agentCtx, task.ID, kanban.CommentInput{Body: "from agent"})
+	if err != nil || got.Comments[0].Author != kanban.AuthorAgent {
+		t.Fatalf("agent comment = %+v, %v, want author agent", got.Comments, err)
+	}
+	userCtx := kanban.WithActor(t.Context(), kanban.UserActor())
+	got, err = s.AddComment(userCtx, task.ID, kanban.CommentInput{Body: "from user", ParentID: got.Comments[0].ID})
+	if err != nil || got.Comments[0].Replies[0].Author != kanban.AuthorUser {
+		t.Fatalf("user comment = %+v, %v, want author user", got.Comments, err)
 	}
 
-	_, err := s.AddComment(t.Context(), task.ID, kanban.CommentInput{Body: "x", Author: "bot"})
-	wantInvalidField(t, err, "author")
-	if n := mustGet(t, s, task.ID).CommentCount; n != 1 {
-		t.Fatalf("comment count after a failed add = %d, want 1", n)
+	_, err = s.AddComment(kanban.WithActor(t.Context(), kanban.Actor{Kind: "bot", Name: "bot"}), task.ID, kanban.CommentInput{Body: "x"})
+	wantInvalidField(t, err, "actor")
+	if n := mustGet(t, s, task.ID).CommentCount; n != 2 {
+		t.Fatalf("comment count after a failed add = %d, want 2", n)
 	}
 }
 
@@ -174,7 +180,12 @@ func TestReplyParentErrors(t *testing.T) {
 func TestEditComment(t *testing.T) {
 	s, clk := newClockService(t)
 	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "x"})
-	top := addComment(t, s, task.ID, kanban.CommentInput{Body: "old", Author: kanban.AuthorAgent})
+	agent := kanban.WithActor(t.Context(), kanban.AgentActor(kanban.DefaultAgentName))
+	commented, err := s.AddComment(agent, task.ID, kanban.CommentInput{Body: "old"})
+	if err != nil {
+		t.Fatalf("AddComment: %v", err)
+	}
+	top := newestComment(t, commented)
 	reply := addComment(t, s, task.ID, kanban.CommentInput{Body: "reply", ParentID: top})
 	created := clk.Now()
 	clk.Advance(time.Hour)

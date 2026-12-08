@@ -161,7 +161,7 @@ func TestTaskShowComments(t *testing.T) {
 	}
 	task, err := svc.AddComment(t.Context(), 1, kanban.CommentInput{Body: "top note"})
 	if err == nil {
-		_, err = svc.AddComment(t.Context(), 1, kanban.CommentInput{Body: "reply note", ParentID: task.Comments[0].ID, Author: kanban.AuthorAgent})
+		_, err = svc.AddComment(kanban.WithActor(t.Context(), kanban.AgentActor(kanban.DefaultAgentName)), 1, kanban.CommentInput{Body: "reply note", ParentID: task.Comments[0].ID})
 	}
 	svc.Close()
 	if err != nil {
