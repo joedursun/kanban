@@ -89,6 +89,8 @@ A move to Blocked, In Review, or Done assigns the task back to you. Your side of
 
 The agent can also create tasks, split a ticket into several tasks, check off checklist items, and write project notes when a decision closes. The tool descriptions in [internal/mcpserver/tools.go](internal/mcpserver/tools.go) are the full reference.
 
+A client that supports MCP resource subscriptions can subscribe to `kanban://events`, `kanban://projects/{id}/events` or `kanban://tasks/{key}/events`. The update notification has no payload, so the client then calls `wait_for_events`.
+
 ## Command line
 
 The same binary reads and writes the board from a shell. Add `--json` to a command to get JSON.
