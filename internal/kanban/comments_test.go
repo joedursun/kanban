@@ -105,7 +105,7 @@ func TestCommentEmptyBody(t *testing.T) {
 	}
 	id := addComment(t, s, task.ID, kanban.CommentInput{Body: "keep"})
 	for _, body := range []string{"", " \t\n "} {
-		_, err := s.EditComment(t.Context(), id, body)
+		_, err := s.EditComment(t.Context(), id, body, kanban.AuthorUser)
 		wantInvalidField(t, err, "body")
 	}
 	got := mustGet(t, s, task.ID)
@@ -179,7 +179,7 @@ func TestEditComment(t *testing.T) {
 	created := clk.Now()
 	clk.Advance(time.Hour)
 
-	got, err := s.EditComment(t.Context(), top, "  new  ")
+	got, err := s.EditComment(t.Context(), top, "  new  ", kanban.AuthorUser)
 	if err != nil {
 		t.Fatalf("EditComment: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestEditComment(t *testing.T) {
 	}
 
 	// A reply can be edited too.
-	got, err = s.EditComment(t.Context(), reply, "reply 2")
+	got, err = s.EditComment(t.Context(), reply, "reply 2", kanban.AuthorUser)
 	if err != nil {
 		t.Fatalf("EditComment reply: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestEditComment(t *testing.T) {
 		t.Fatalf("reply = %+v", r)
 	}
 
-	_, err = s.EditComment(t.Context(), 999, "x")
+	_, err = s.EditComment(t.Context(), 999, "x", kanban.AuthorUser)
 	wantCode(t, err, kanban.CodeNotFound)
 }
 
@@ -212,7 +212,7 @@ func TestDeleteComment(t *testing.T) {
 	r2 := addComment(t, s, task.ID, kanban.CommentInput{Body: "r2", ParentID: top})
 	keep := addComment(t, s, task.ID, kanban.CommentInput{Body: "keep"})
 
-	got, err := s.DeleteComment(t.Context(), r1)
+	got, err := s.DeleteComment(t.Context(), r1, kanban.AuthorUser)
 	if err != nil {
 		t.Fatalf("DeleteComment reply: %v", err)
 	}
@@ -223,7 +223,7 @@ func TestDeleteComment(t *testing.T) {
 	}
 
 	// Deleting a top-level comment deletes its replies.
-	got, err = s.DeleteComment(t.Context(), top)
+	got, err = s.DeleteComment(t.Context(), top, kanban.AuthorUser)
 	if err != nil {
 		t.Fatalf("DeleteComment top: %v", err)
 	}
@@ -231,10 +231,48 @@ func TestDeleteComment(t *testing.T) {
 	if got.CommentCount != 1 {
 		t.Fatalf("comment count = %d, want 1", got.CommentCount)
 	}
-	_, err = s.DeleteComment(t.Context(), r2)
+	_, err = s.DeleteComment(t.Context(), r2, kanban.AuthorUser)
 	wantCode(t, err, kanban.CodeNotFound)
-	_, err = s.DeleteComment(t.Context(), 999)
+	_, err = s.DeleteComment(t.Context(), 999, kanban.AuthorUser)
 	wantCode(t, err, kanban.CodeNotFound)
+}
+
+func TestAgentChangesOnlyOwnComments(t *testing.T) {
+	s := newService(t)
+	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "x"})
+	mine := addComment(t, s, task.ID, kanban.CommentInput{Body: "mine", Author: kanban.AuthorAgent})
+	userReply := addComment(t, s, task.ID, kanban.CommentInput{Body: "user reply", ParentID: mine})
+	user := addComment(t, s, task.ID, kanban.CommentInput{Body: "user"})
+
+	_, err := s.EditComment(t.Context(), user, "x", kanban.AuthorAgent)
+	wantCode(t, err, kanban.CodeForbidden)
+	_, err = s.DeleteComment(t.Context(), userReply, kanban.AuthorAgent)
+	wantCode(t, err, kanban.CodeForbidden)
+	_, err = s.EditComment(t.Context(), 999, "x", kanban.AuthorAgent)
+	wantCode(t, err, kanban.CodeNotFound)
+
+	got := mustGet(t, s, task.ID)
+	if got.CommentCount != 3 || got.Comments[1].Body != "user" || got.Comments[1].EditedAt != nil {
+		t.Fatalf("comments after denied writes = %+v", got.Comments)
+	}
+
+	got, err = s.EditComment(t.Context(), mine, "mine 2", kanban.AuthorAgent)
+	if err != nil {
+		t.Fatalf("EditComment own: %v", err)
+	}
+	if got.Comments[0].Body != "mine 2" {
+		t.Fatalf("comment = %+v", got.Comments[0])
+	}
+
+	// The delete of its own top-level comment also deletes the replies of the user.
+	got, err = s.DeleteComment(t.Context(), mine, kanban.AuthorAgent)
+	if err != nil {
+		t.Fatalf("DeleteComment own: %v", err)
+	}
+	wantIDs(t, "threads", threadIDs(got), []int64{user})
+	if got.CommentCount != 1 {
+		t.Fatalf("comment count = %d, want 1", got.CommentCount)
+	}
 }
 
 func TestCommentWritesTouchTask(t *testing.T) {
@@ -252,8 +290,8 @@ func TestCommentWritesTouchTask(t *testing.T) {
 			}
 			return got, err
 		}},
-		{"edit", func() (kanban.Task, error) { return s.EditComment(t.Context(), id, "b") }},
-		{"delete", func() (kanban.Task, error) { return s.DeleteComment(t.Context(), id) }},
+		{"edit", func() (kanban.Task, error) { return s.EditComment(t.Context(), id, "b", kanban.AuthorUser) }},
+		{"delete", func() (kanban.Task, error) { return s.DeleteComment(t.Context(), id, kanban.AuthorUser) }},
 	}
 	for _, step := range steps {
 		clk.Advance(time.Minute)
