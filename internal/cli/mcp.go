@@ -20,6 +20,7 @@ var mcpTransport = func() mcp.Transport { return &mcp.StdioTransport{} }
 
 func (a *app) mcpCmd() *cobra.Command {
 	var actorFlag string
+	var keep retention
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "Run the MCP server on stdin and stdout",
@@ -35,6 +36,7 @@ func (a *app) mcpCmd() *cobra.Command {
 			return a.runService(func(ctx context.Context, svc *kanban.Service, _ []string) error {
 				ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 				defer stop()
+				defer startPrune(cmd, svc, keep)()
 				err := mcpserver.New(svc, kanban.Version, mcpserver.WithDefaultActor(actor.Name)).Run(ctx, mcpTransport())
 				if ctx.Err() != nil {
 					return nil
@@ -43,6 +45,7 @@ func (a *app) mcpCmd() *cobra.Command {
 			})(cmd, args)
 		},
 	}
+	retentionFlag(cmd, &keep)
 	cmd.Flags().StringVar(&actorFlag, "actor", "", "agent name of writes with no actor argument (default --as, then $KANBAN_ACTOR, then agent)")
 	return cmd
 }
