@@ -1,6 +1,7 @@
 package kanban_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -206,4 +207,59 @@ func TestChecklistItemUncheckedEvent(t *testing.T) {
 	wantEventNames(t, evs, u, u)
 	wantEventData(t, evs[0], map[string]any{"checklist_id": cl.ID, "item_id": cl.Items[1].ID, "text": "b", "checklist_done": false, "remaining": 1})
 	wantEventData(t, evs[1], map[string]any{"checklist_id": cl.ID, "item_id": cl.Items[0].ID, "text": "a", "checklist_done": false, "remaining": 2})
+}
+
+// Each checklist event has the task, its title and its project.
+func TestChecklistEventsEnvelope(t *testing.T) {
+	s := newService(t)
+	p := mustProject(t, s, "Kanban")
+	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "task", Project: "Kanban"})
+	start := eventHead(t, s)
+	got, err := s.CreateChecklist(t.Context(), task.ID, kanban.ChecklistInput{Title: "list", Items: newItems("a", "b", "c")})
+	if err != nil {
+		t.Fatalf("CreateChecklist: %v", err)
+	}
+	cl := got.Checklists[0]
+	mustSetDone(t, s, true, cl.Items[0].ID)
+	mustSetDone(t, s, false, cl.Items[0].ID)
+	items := append(keepItems(cl, 2, 0), kanban.ItemInput{Text: "d"})
+	items[0].Text = "C"
+	mustSave(t, s, cl.ID, kanban.ChecklistUpdate{Title: ptr("new"), Items: &items})
+	if _, err := s.DeleteChecklist(t.Context(), cl.ID); err != nil {
+		t.Fatalf("DeleteChecklist: %v", err)
+	}
+	evs := eventsAfter(t, s, start)
+	seen := map[kanban.EventName]bool{}
+	for _, e := range evs {
+		seen[e.Name] = true
+		wantEventRef(t, e, task.ID, "task", &p.ID, nil)
+	}
+	for _, n := range []kanban.EventName{
+		kanban.EventChecklistAdded, kanban.EventChecklistUpdated, kanban.EventChecklistDeleted,
+		kanban.EventChecklistItemAdded, kanban.EventChecklistItemRemoved, kanban.EventChecklistItemTextChanged,
+		kanban.EventChecklistItemOrderChanged, kanban.EventChecklistItemChecked, kanban.EventChecklistItemUnchecked,
+	} {
+		if !seen[n] {
+			t.Errorf("no %s event", n)
+		}
+	}
+}
+
+// The delete of a checklist with 201 items lists 200 items and sets items_truncated.
+func TestChecklistDeletedEventTruncatesItems(t *testing.T) {
+	s := newService(t)
+	texts := make([]string, 201)
+	for i := range texts {
+		texts[i] = fmt.Sprint(i)
+	}
+	_, cl := withChecklist(t, s, false, texts...)
+	start := eventHead(t, s)
+	if _, err := s.DeleteChecklist(t.Context(), cl.ID); err != nil {
+		t.Fatalf("DeleteChecklist: %v", err)
+	}
+	evs := eventsAfter(t, s, start)
+	wantEventNames(t, evs, kanban.EventChecklistDeleted)
+	if items := evs[0].Data["items"].([]any); len(items) != 200 || evs[0].Data["items_truncated"] != true {
+		t.Fatalf("items has %d entries, truncated %v; want 200, true", len(items), evs[0].Data["items_truncated"])
+	}
 }

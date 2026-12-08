@@ -3,6 +3,7 @@ package kanban_test
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -389,4 +390,22 @@ func TestEventsLast(t *testing.T) {
 	if res.HasMore {
 		t.Fatalf("has_more = true, want false")
 	}
+}
+
+// The head and the rows of one read come from one snapshot. A prune and a write of another
+// service between the two reads do not change the result.
+func TestEventsOneSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	s, other := openAt(t, path), openAt(t, path)
+	emitN(t, s, 7, 4)
+	kanban.SetEventsHook(s, func() {
+		kanban.SetEventsHook(s, nil)
+		pruneThrough(t, other, 4)
+		emitN(t, other, 7, 1)
+	})
+	res := mustEvents(t, s, kanban.EventsInput{Cursor: "0"})
+	if res.Truncated || res.HeadSeq != 4 {
+		t.Fatalf("truncated = %v, head = %d, want false, 4", res.Truncated, res.HeadSeq)
+	}
+	wantSeqs(t, res, 1, 2, 3, 4)
 }
