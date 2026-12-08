@@ -26,6 +26,9 @@ type Service struct {
 	db        *sql.DB
 	now       func() time.Time
 	writeHook func(Actor)
+	// pruneBatch and pruneEvery are 0 for defaultPruneBatch and PruneInterval. Tests set them.
+	pruneBatch int
+	pruneEvery time.Duration
 }
 
 type options struct {

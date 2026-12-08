@@ -25,18 +25,23 @@ func eventCount(t *testing.T, c *cliEnv) int {
 	return len(res.Events)
 }
 
-// setClock makes each kanban.Open of the CLI use the fixed time now.
-func setClock(t *testing.T, now time.Time) {
-	cli.SetOpenOptions(t, kanban.WithClock(func() time.Time { return now }))
-}
-
 // "kanban mcp" prunes old events at start. The other commands do not prune.
 func TestEventRetention(t *testing.T) {
 	c := newCLI(t)
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	setClock(t, t0)
-	c.ok("task", "add", "old")
-	setClock(t, t0.Add(31*24*time.Hour))
+	svc, err := kanban.Open(c.db, kanban.WithClock(func() time.Time { return t0 }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := svc.CreateTask(t.Context(), kanban.CreateTaskInput{Title: "old"})
+	if err == nil {
+		_, err = svc.AddComment(t.Context(), task.ID, kanban.CommentInput{Body: "old"})
+	}
+	svc.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli.SetOpenOptions(t, kanban.WithClock(func() time.Time { return t0.Add(31 * 24 * time.Hour) }))
 
 	c.ok("task", "list")
 	if n := eventCount(t, c); n != 1 {

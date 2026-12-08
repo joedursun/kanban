@@ -28,6 +28,7 @@ const devStatic = "internal/web/static"
 func (a *app) serveCmd() *cobra.Command {
 	var port int
 	var open, dev bool
+	var keep retention
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the web UI, REST API, and MCP endpoint",
@@ -42,6 +43,7 @@ func (a *app) serveCmd() *cobra.Command {
 			}
 			defer ln.Close()
 			return a.withService(func(svc *kanban.Service) error {
+				defer startPrune(cmd, svc, keep)()
 				log := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
 				opts := httpapi.Options{Logger: log}
 				if dev {
@@ -59,6 +61,7 @@ func (a *app) serveCmd() *cobra.Command {
 	f := cmd.Flags()
 	f.IntVar(&port, "port", 4747, "port on 127.0.0.1")
 	f.BoolVar(&open, "open", false, "open the UI in the default browser")
+	retentionFlag(cmd, &keep)
 	f.BoolVar(&dev, "dev", false, "serve "+devStatic+" from disk in place of the embedded files")
 	return cmd
 }
