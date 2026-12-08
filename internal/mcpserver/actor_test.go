@@ -127,10 +127,29 @@ func TestWriteToolActor(t *testing.T) {
 	}
 }
 
+// The actor argument takes NAME, agent and agent:NAME, the forms of --actor and KANBAN_ACTOR.
+func TestActorArgumentForms(t *testing.T) {
+	svc, last := writeActors(t)
+	cs := connect(t, svc, mcpserver.WithDefaultActor("worker-1"))
+	for _, tt := range []struct {
+		arg  string
+		want kanban.Actor
+	}{
+		{"coord", kanban.AgentActor("coord")},
+		{"agent", kanban.AgentActor(kanban.DefaultAgentName)},
+		{"agent:coord", kanban.AgentActor("coord")},
+	} {
+		callOK(t, cs, "create_task", map[string]any{"title": "x", "actor": tt.arg})
+		if got := last(); got != tt.want {
+			t.Errorf("actor %q: store actor = %+v, want %+v", tt.arg, got, tt.want)
+		}
+	}
+}
+
 // An MCP caller cannot set kind user or an invalid name.
 func TestActorArgumentInvalid(t *testing.T) {
 	svc, cs := newSession(t)
-	for _, name := range []string{"user", "Bad", "agent:x", " "} {
+	for _, name := range []string{"user", "Bad", "agent:user", "agent:", "user:x", " "} {
 		msg := callErr(t, cs, "create_task", map[string]any{"title": "x", "actor": name})
 		if !strings.Contains(msg, "actor") {
 			t.Errorf("actor %q: error text = %q, want it to name the actor", name, msg)
@@ -174,6 +193,9 @@ func TestHTTPActor(t *testing.T) {
 	}{
 		{"no header", "", "", kanban.AgentActor(kanban.DefaultAgentName)},
 		{"header", "worker-1", "", kanban.AgentActor("worker-1")},
+		{"header agent", "agent", "", kanban.AgentActor(kanban.DefaultAgentName)},
+		{"header agent:NAME", "agent:worker-1", "", kanban.AgentActor("worker-1")},
+		{"argument agent:NAME over header", "worker-1", "agent:coord", kanban.AgentActor("coord")},
 		{"argument over header", "worker-1", "coord", kanban.AgentActor("coord")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -191,12 +213,15 @@ func TestHTTPActor(t *testing.T) {
 	}
 }
 
+// An invalid header fails each write, also a write with a valid actor argument.
 func TestHTTPActorHeaderInvalid(t *testing.T) {
-	for _, header := range []string{"user", "Bad"} {
+	for _, header := range []string{"user", "Bad", "agent:user"} {
 		svc := newService(t)
 		cs := httpSession(t, svc, header)
-		if msg := callErr(t, cs, "create_task", map[string]any{"title": "x"}); !strings.Contains(msg, "actor") {
-			t.Errorf("header %q: error text = %q, want it to name the actor", header, msg)
+		for _, args := range []map[string]any{{"title": "x"}, {"title": "x", "actor": "coord"}} {
+			if msg := callErr(t, cs, "create_task", args); !strings.Contains(msg, "actor") {
+				t.Errorf("header %q, args %v: error text = %q, want it to name the actor", header, args, msg)
+			}
 		}
 		if tasks, err := svc.ListTasks(t.Context(), kanban.TaskFilter{View: "all"}); err != nil || len(tasks) != 0 {
 			t.Fatalf("header %q: tasks = %+v, %v; want none", header, tasks, err)
