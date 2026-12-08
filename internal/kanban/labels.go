@@ -2,6 +2,8 @@ package kanban
 
 import (
 	"context"
+	"database/sql"
+	"slices"
 	"strings"
 )
 
@@ -43,8 +45,56 @@ func (s *Service) FindLabel(ctx context.Context, ref string) (Label, error) {
 	return l, err
 }
 
-// setTaskLabels replaces the labels of a task. Names that do not exist are created.
+// setTaskLabels replaces the labels of a task and emits task.labels_changed when the set changes.
 func (s *Service) setTaskLabels(ctx context.Context, tx *txn, taskID int64, names []string) error {
+	before, err := taskLabelNames(ctx, tx, taskID)
+	if err != nil {
+		return err
+	}
+	if err := s.writeTaskLabels(ctx, tx, taskID, names); err != nil {
+		return err
+	}
+	after, err := taskLabelNames(ctx, tx, taskID)
+	if err != nil {
+		return err
+	}
+	added, removed := setDiff(after, before), setDiff(before, after)
+	if len(added) == 0 && len(removed) == 0 {
+		return nil
+	}
+	p := payload{}
+	cutList(p, "added", added)
+	cutList(p, "removed", removed)
+	tx.emit(EventTaskLabelsChanged, onTask(taskID), p)
+	return nil
+}
+
+// taskLabelNames returns the label names of a task, sorted by name.
+func taskLabelNames(ctx context.Context, tx *txn, taskID int64) ([]string, error) {
+	names := []string{}
+	err := eachRow(ctx, tx, "SELECT l.name FROM task_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.task_id = ? ORDER BY l.name, l.id",
+		[]any{taskID}, func(rows *sql.Rows) error {
+			var n string
+			err := rows.Scan(&n)
+			names = append(names, n)
+			return err
+		})
+	return names, err
+}
+
+// setDiff returns the entries of a that are not in b, in the order of a.
+func setDiff(a, b []string) []string {
+	out := []string{}
+	for _, v := range a {
+		if !slices.Contains(b, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// writeTaskLabels replaces the labels of a task. Names that do not exist are created.
+func (s *Service) writeTaskLabels(ctx context.Context, tx *txn, taskID int64, names []string) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM task_labels WHERE task_id = ?", taskID); err != nil {
 		return err
 	}

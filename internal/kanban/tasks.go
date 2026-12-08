@@ -153,10 +153,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, pos, p
 		if err != nil {
 			return 0, err
 		}
-		if err := s.setTaskLabels(ctx, tx, id, in.Labels); err != nil {
+		if err := s.writeTaskLabels(ctx, tx, id, in.Labels); err != nil {
 			return 0, err
 		}
-		if err := setTaskLinks(ctx, tx, id, in.Links); err != nil {
+		if err := writeTaskLinks(ctx, tx, id, in.Links); err != nil {
 			return 0, err
 		}
 		for _, cl := range in.Checklists {
@@ -164,7 +164,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, pos, p
 				return 0, err
 			}
 		}
-		return id, nil
+		return id, emitCreated(ctx, tx, id, st, pos, assignee, in.Description)
 	})
 }
 
@@ -173,39 +173,61 @@ func (s *Service) UpdateTask(ctx context.Context, id int64, in UpdateTaskInput) 
 		if err := s.touch(ctx, tx, id); err != nil {
 			return 0, err
 		}
+		old, err := taskRow(ctx, tx, id)
+		if err != nil {
+			return 0, err
+		}
 		set := func(col string, v any) error {
 			_, err := tx.ExecContext(ctx, "UPDATE tasks SET "+col+" = ? WHERE id = ?", v, id)
 			return err
 		}
+		changes, ref := payload{}, onTask(id)
 		if in.Title != nil {
 			title, err := checkTitle(*in.Title)
 			if err != nil {
 				return 0, err
 			}
-			if err := set("title", title); err != nil {
-				return 0, err
+			if title != old.Title {
+				if err := set("title", title); err != nil {
+					return 0, err
+				}
+				changes["title"] = payload{"from": old.Title, "to": title}
 			}
 		}
-		if in.Description != nil {
+		if in.Description != nil && *in.Description != old.Description {
 			if err := set("description", *in.Description); err != nil {
 				return 0, err
 			}
+			d := payload{}
+			cutText(d, "from", old.Description)
+			cutText(d, "to", *in.Description)
+			changes["description"] = d
 		}
 		if in.Project != nil {
-			projectID, err := resolveProject(ctx, tx, *in.Project)
+			p, err := lookupProject(ctx, tx, *in.Project)
 			if err != nil {
 				return 0, err
 			}
-			if err := set("project_id", projectID); err != nil {
-				return 0, err
+			if from, to := projectID(old.Project), projectID(p); !sameID(from, to) {
+				if err := set("project_id", to); err != nil {
+					return 0, err
+				}
+				changes["project"] = payload{"from": eventProject(old.Project), "to": eventProject(p)}
+				ref.PrevProjectID = from
 			}
+		}
+		if len(changes) > 0 {
+			tx.emit(EventTaskUpdated, ref, payload{"changes": changes})
 		}
 		if in.Assignee != nil {
 			if err := checkActor("assignee", *in.Assignee); err != nil {
 				return 0, err
 			}
-			if err := set("assignee", *in.Assignee); err != nil {
-				return 0, err
+			if *in.Assignee != old.Assignee {
+				if err := set("assignee", *in.Assignee); err != nil {
+					return 0, err
+				}
+				emitAssigned(tx, id, old.Assignee, *in.Assignee, "set")
 			}
 		}
 		if in.Labels != nil {
@@ -222,17 +244,88 @@ func (s *Service) UpdateTask(ctx context.Context, id int64, in UpdateTaskInput) 
 	})
 }
 
+// DeleteTask deletes a task and emits task.deleted with a snapshot of the task.
 func (s *Service) DeleteTask(ctx context.Context, id int64) error {
 	return s.inTx(ctx, func(tx *txn) error {
-		st, pos, _, err := taskPlace(ctx, tx, id)
+		task, err := taskRow(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		var checklists, attachments int
+		if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM checklists WHERE task_id = ?),
+  (SELECT count(*) FROM attachments WHERE task_id = ?)`, id, id).Scan(&checklists, &attachments); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM tasks WHERE id = ?", id); err != nil {
 			return err
 		}
-		return closeGap(ctx, tx, st, pos)
+		if err := closeGap(ctx, tx, task.Status, task.Position); err != nil {
+			return err
+		}
+		p := payload{"status": task.Status, "assignee": task.Assignee, "counts": payload{
+			"comments": task.CommentCount, "checklists": checklists, "items": task.ChecklistProgress.Total, "attachments": attachments,
+		}}
+		cutList(p, "labels", labelNamesOf(task.Labels))
+		tx.emit(EventTaskDeleted, onDeletedTask(task), p)
+		return nil
 	})
+}
+
+// emitCreated emits task.created with a snapshot of the new task. It emits no child events.
+func emitCreated(ctx context.Context, tx *txn, id int64, st Status, pos int, assignee Author, description string) error {
+	labels, err := taskLabelNames(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	links, err := taskLinks(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	cls, err := loadChecklists(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	snap := make([]payload, len(cls))
+	for i, cl := range cls {
+		items := make([]payload, len(cl.Items))
+		for j, it := range cl.Items {
+			items[j] = payload{"id": it.ID, "text": it.Text}
+		}
+		snap[i] = payload{"id": cl.ID, "title": cl.Title, "ordered": cl.Ordered}
+		cutList(snap[i], "items", items)
+	}
+	p := payload{"status": st, "position": pos, "assignee": assignee}
+	cutText(p, "description", description)
+	cutList(p, "labels", labels)
+	cutList(p, "links", links)
+	cutList(p, "checklists", snap)
+	tx.emit(EventTaskCreated, onTask(id), p)
+	return nil
+}
+
+func labelNamesOf(labels []Label) []string {
+	out := make([]string, len(labels))
+	for i, l := range labels {
+		out[i] = l.Name
+	}
+	return out
+}
+
+func projectID(p *ProjectRef) *int64 {
+	if p == nil {
+		return nil
+	}
+	return &p.ID
+}
+
+func sameID(a, b *int64) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
+
+// eventProject is the {id, name} form of a project in a payload, or nil for no project.
+func eventProject(p *ProjectRef) any {
+	if p == nil {
+		return nil
+	}
+	return payload{"id": p.ID, "name": p.Name}
 }
 
 // touch sets updated_at of a task and returns not_found when it does not exist.
@@ -275,18 +368,27 @@ func checkTitle(title string) (string, error) {
 
 // resolveProject returns the project id for a ref, or nil for a ref that means no project.
 func resolveProject(ctx context.Context, tx *txn, ref string) (any, error) {
-	if ref = strings.TrimSpace(ref); ref == "" || ref == "0" || strings.EqualFold(ref, noneRef) {
-		return nil, nil
-	}
-	p, err := projectTable.find(ctx, tx, ref)
-	if err != nil {
+	p, err := lookupProject(ctx, tx, ref)
+	if p == nil {
 		return nil, err
 	}
 	return p.ID, nil
 }
 
-// loadTask returns one task with its checklists and comments.
-func loadTask(ctx context.Context, tx *txn, id int64) (Task, error) {
+// lookupProject returns the project for a ref, or nil for a ref that means no project.
+func lookupProject(ctx context.Context, tx *txn, ref string) (*ProjectRef, error) {
+	if ref = strings.TrimSpace(ref); ref == "" || ref == "0" || strings.EqualFold(ref, noneRef) {
+		return nil, nil
+	}
+	e, err := projectTable.find(ctx, tx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return &ProjectRef{ID: e.ID, Name: e.Name, Color: e.Color}, nil
+}
+
+// taskRow returns one task with no checklists and no comments.
+func taskRow(ctx context.Context, tx *txn, id int64) (Task, error) {
 	tasks, err := queryTasks(ctx, tx, " WHERE t.id = ?", id)
 	if err != nil {
 		return Task{}, err
@@ -294,7 +396,15 @@ func loadTask(ctx context.Context, tx *txn, id int64) (Task, error) {
 	if len(tasks) == 0 {
 		return Task{}, taskNotFound(id)
 	}
-	task := tasks[0]
+	return tasks[0], nil
+}
+
+// loadTask returns one task with its checklists and comments.
+func loadTask(ctx context.Context, tx *txn, id int64) (Task, error) {
+	task, err := taskRow(ctx, tx, id)
+	if err != nil {
+		return Task{}, err
+	}
 	if task.Checklists, err = loadChecklists(ctx, tx, id); err != nil {
 		return Task{}, err
 	}

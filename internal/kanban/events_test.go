@@ -125,6 +125,7 @@ func TestFlushTaskReference(t *testing.T) {
 	p := mustProject(t, s, "Kanban")
 	q := mustProject(t, s, "Other")
 	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "Live"})
+	start := eventHead(t, s)
 	const gone = int64(999)
 	err := kanban.Emit(t.Context(), s, nil,
 		kanban.TestEvent{Name: kanban.EventTaskDeleted, TaskID: gone, Title: "Old title", ProjectID: ptr(p.ID)},
@@ -134,7 +135,7 @@ func TestFlushTaskReference(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Emit: %v", err)
 	}
-	evs := eventsAfter(t, s, 0)
+	evs := eventsAfter(t, s, start)
 	wantEventNames(t, evs, kanban.EventTaskDeleted, kanban.EventTaskUpdated, kanban.EventProjectUpdated)
 
 	if d := evs[0]; *d.TaskID != gone || *d.TaskTitle != "Old title" || *d.ProjectID != p.ID {
