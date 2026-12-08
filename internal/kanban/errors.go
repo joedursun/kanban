@@ -6,9 +6,10 @@ import (
 )
 
 const (
-	CodeInvalid  = "invalid"
-	CodeNotFound = "not_found"
-	CodeConflict = "conflict"
+	CodeInvalid   = "invalid"
+	CodeNotFound  = "not_found"
+	CodeConflict  = "conflict"
+	CodeForbidden = "forbidden"
 )
 
 // Error is an error that callers can show to the user.
@@ -42,6 +43,10 @@ func notFound(format string, args ...any) *Error {
 
 func conflict(format string, args ...any) *Error {
 	return &Error{Code: CodeConflict, Message: fmt.Sprintf(format, args...)}
+}
+
+func forbidden(format string, args ...any) *Error {
+	return &Error{Code: CodeForbidden, Message: fmt.Sprintf(format, args...)}
 }
 
 // checkStatus returns an invalid error that lists the valid statuses when s is unknown.

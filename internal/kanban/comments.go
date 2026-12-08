@@ -43,10 +43,10 @@ func (s *Service) AddComment(ctx context.Context, taskID int64, in CommentInput)
 	})
 }
 
-// EditComment changes the body of a comment and sets edited_at.
-func (s *Service) EditComment(ctx context.Context, commentID int64, body string) (Task, error) {
+// EditComment changes the body of a comment and sets edited_at. The agent can edit only its own comments.
+func (s *Service) EditComment(ctx context.Context, commentID int64, body string, actor Author) (Task, error) {
 	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
-		taskID, err := s.touchOwner(ctx, tx, "comments", "comment", commentID)
+		taskID, err := s.touchComment(ctx, tx, commentID, actor)
 		if err != nil {
 			return 0, err
 		}
@@ -59,15 +59,34 @@ func (s *Service) EditComment(ctx context.Context, commentID int64, body string)
 }
 
 // DeleteComment deletes a comment. The delete of a top-level comment also deletes its replies.
-func (s *Service) DeleteComment(ctx context.Context, commentID int64) (Task, error) {
+// The agent can delete only its own comments.
+func (s *Service) DeleteComment(ctx context.Context, commentID int64, actor Author) (Task, error) {
 	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
-		taskID, err := s.touchOwner(ctx, tx, "comments", "comment", commentID)
+		taskID, err := s.touchComment(ctx, tx, commentID, actor)
 		if err != nil {
 			return 0, err
 		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM comments WHERE id = ?", commentID)
 		return taskID, err
 	})
+}
+
+// touchComment touches the task of a comment and returns the task id.
+// It returns a forbidden error when the actor is the agent and the comment is not by the agent.
+func (s *Service) touchComment(ctx context.Context, tx *sql.Tx, commentID int64, actor Author) (int64, error) {
+	var taskID int64
+	var author Author
+	err := tx.QueryRowContext(ctx, "SELECT task_id, author FROM comments WHERE id = ?", commentID).Scan(&taskID, &author)
+	if err == sql.ErrNoRows {
+		return 0, notFound("comment %d not found", commentID)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if actor == AuthorAgent && author != AuthorAgent {
+		return 0, forbidden("comment %d is by the %s; the agent can edit or delete only its own comments", commentID, author)
+	}
+	return taskID, s.touch(ctx, tx, taskID)
 }
 
 func checkBody(body string) (string, error) {

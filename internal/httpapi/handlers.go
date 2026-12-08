@@ -167,10 +167,12 @@ func (s *Server) routes(mux *http.ServeMux) {
 	}))
 
 	mux.Handle("PATCH /api/comments/{id}", s.byID(http.StatusOK, func(ctx context.Context, r *http.Request, id int64) (any, error) {
-		return body(r, func(in commentEditInput) (kanban.Task, error) { return svc.EditComment(ctx, id, in.Body) })
+		return body(r, func(in commentEditInput) (kanban.Task, error) {
+			return svc.EditComment(ctx, id, in.Body, kanban.AuthorUser)
+		})
 	}))
 	mux.Handle("DELETE /api/comments/{id}", s.byID(http.StatusOK, func(ctx context.Context, _ *http.Request, id int64) (any, error) {
-		return svc.DeleteComment(ctx, id)
+		return svc.DeleteComment(ctx, id, kanban.AuthorUser)
 	}))
 
 	mux.Handle("GET /api/projects", s.handle(http.StatusOK, func(r *http.Request) (any, error) {
