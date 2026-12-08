@@ -3,7 +3,6 @@ package kanban
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"time"
 )
 
@@ -15,8 +14,9 @@ const (
 )
 
 // PruneEvents deletes the events that are older than retention and returns the number of deleted rows.
-// It finds the highest seq with an older created_at and deletes every row at or below it,
+// Each batch finds the highest seq with an older created_at and deletes the oldest rows at or below it,
 // so the log stays a contiguous suffix. Each batch is one short write transaction.
+// The prune stops after a batch that leaves no old row, so a row that becomes old during the run goes too.
 // A retention of 0 deletes nothing. A negative retention gives an invalid error.
 // The prune emits no event and does not use the actor of ctx.
 func (s *Service) PruneEvents(ctx context.Context, retention time.Duration) (int64, error) {
@@ -26,21 +26,14 @@ func (s *Service) PruneEvents(ctx context.Context, retention time.Duration) (int
 	if retention == 0 {
 		return 0, nil
 	}
-	var limit sql.NullInt64
-	err := s.readTx(ctx, func(tx *txn) error {
-		return tx.QueryRowContext(ctx, "SELECT MAX(seq) FROM events WHERE created_at < ?",
-			formatTime(s.now().Add(-retention))).Scan(&limit)
-	})
-	if err != nil || !limit.Valid {
-		return 0, err
-	}
 	batch := cmp.Or(s.pruneBatch, defaultPruneBatch)
 	var total int64
 	for {
 		var n int64
 		err := s.runTx(ctx, nil, func(tx *txn) error {
 			res, err := tx.ExecContext(ctx, `DELETE FROM events WHERE seq IN
-				(SELECT seq FROM events WHERE seq <= ? ORDER BY seq LIMIT ?)`, limit.Int64, batch)
+				(SELECT seq FROM events WHERE seq <= (SELECT MAX(seq) FROM events WHERE created_at < ?)
+				ORDER BY seq LIMIT ?)`, formatTime(s.now().Add(-retention)), batch)
 			if err == nil {
 				n, err = res.RowsAffected()
 			}
