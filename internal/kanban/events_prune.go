@@ -47,6 +47,9 @@ func (s *Service) PruneEvents(ctx context.Context, retention time.Duration) (int
 			return err
 		})
 		total += n
+		if s.pruneHook != nil {
+			s.pruneHook()
+		}
 		if err != nil || n < int64(batch) {
 			return total, err
 		}

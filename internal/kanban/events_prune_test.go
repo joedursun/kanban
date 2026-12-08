@@ -35,6 +35,8 @@ func eventSeqs(t *testing.T, s *kanban.Service) []int64 {
 func TestPruneEventsBatches(t *testing.T) {
 	s, clk := newClockService(t)
 	kanban.SetPruneBatch(s, 5)
+	batches := 0
+	kanban.SetPruneHook(s, func() { batches++ })
 	start := eventHead(t, s)
 	for range 4 {
 		emitN(t, s, 7, 3)
@@ -45,10 +47,31 @@ func TestPruneEventsBatches(t *testing.T) {
 	if n := mustPrune(t, s, 30*day); n != 12 {
 		t.Fatalf("deleted = %d, want 12", n)
 	}
+	if batches != 3 {
+		t.Fatalf("batches = %d, want 3 of at most 5 rows", batches)
+	}
 	wantIDs(t, "event seqs", eventSeqs(t, s), seqRange(start+13, start+15))
 	if n := mustPrune(t, s, 30*day); n != 0 {
 		t.Fatalf("second prune deleted %d, want 0", n)
 	}
+}
+
+// A row that becomes old while the prune runs goes in the same run.
+func TestPruneEventsRowAgesDuringRun(t *testing.T) {
+	s, clk := newClockService(t)
+	kanban.SetPruneBatch(s, 5)
+	start := eventHead(t, s)
+	emitN(t, s, 7, 6)
+	clk.Advance(10 * day)
+	emitN(t, s, 7, 3)
+	clk.Advance(21 * day)
+	emitN(t, s, 7, 2)
+	kanban.SetPruneHook(s, func() { clk.Advance(10 * day) })
+
+	if n := mustPrune(t, s, 30*day); n != 9 {
+		t.Fatalf("deleted = %d, want 9", n)
+	}
+	wantIDs(t, "event seqs", eventSeqs(t, s), seqRange(start+10, start+11))
 }
 
 // The prune deletes every row at or below the highest old seq, so the log stays a contiguous suffix.
