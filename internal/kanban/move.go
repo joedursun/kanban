@@ -135,3 +135,27 @@ func closeGap(ctx context.Context, tx *txn, st Status, pos int) error {
 	_, err := tx.ExecContext(ctx, "UPDATE tasks SET position = position - 1 WHERE status = ? AND position > ?", st, pos)
 	return err
 }
+
+// Neighbors returns the keys of the tasks directly above and below a task in its column, in board order. nil is an end of the column.
+func (s *Service) Neighbors(ctx context.Context, id int64) (above, below *string, err error) {
+	var a, b sql.NullInt64
+	err = s.readTx(ctx, func(tx *txn) error {
+		err := tx.QueryRowContext(ctx, `SELECT above, below FROM (
+  SELECT t.id, lag(t.id) OVER w AS above, lead(t.id) OVER w AS below FROM tasks t
+  WHERE t.status = (SELECT status FROM tasks WHERE id = ?) WINDOW w AS (`+taskOrder+`)) WHERE id = ?`, id, id).Scan(&a, &b)
+		if err == sql.ErrNoRows {
+			err = taskNotFound(id)
+		}
+		return err
+	})
+	return keyOf(a), keyOf(b), err
+}
+
+// keyOf returns the task key of a nullable id, or nil.
+func keyOf(id sql.NullInt64) *string {
+	if !id.Valid {
+		return nil
+	}
+	k := TaskKey(id.Int64)
+	return &k
+}

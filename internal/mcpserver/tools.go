@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -14,8 +15,8 @@ type TaskList struct {
 	Tasks []TaskSummary `json:"tasks"`
 }
 
-// TaskSummary is a task in list_tasks. It has no description, checklists or comments.
-type TaskSummary struct {
+// TaskBrief is the task part of list_tasks and of each write result. It has no description, checklists or comments.
+type TaskBrief struct {
 	ID                int64           `json:"id"` // events refer to a task by this id
 	Key               string          `json:"key"`
 	Title             string          `json:"title"`
@@ -23,28 +24,30 @@ type TaskSummary struct {
 	Assignee          kanban.Author   `json:"assignee"`
 	AssigneeName      string          `json:"assignee_name"`
 	Position          int             `json:"position"`
-	Project           string          `json:"project,omitempty"` // project name
-	Labels            []string        `json:"labels"`            // label names, never nil
-	Links             []kanban.Link   `json:"links"`
 	ChecklistProgress kanban.Progress `json:"checklist_progress"`
 	CommentCount      int             `json:"comment_count"`
-	CompletedAt       *time.Time      `json:"completed_at"`
+}
+
+func brief(t kanban.Task) TaskBrief {
+	return TaskBrief{ID: t.ID, Key: t.Key, Title: t.Title, Status: t.Status, Assignee: t.Assignee, AssigneeName: t.AssigneeName,
+		Position: t.Position, ChecklistProgress: t.ChecklistProgress, CommentCount: t.CommentCount}
+}
+
+// TaskSummary is a task in list_tasks.
+type TaskSummary struct {
+	TaskBrief
+	Project     string        `json:"project,omitempty"` // project name
+	Labels      []string      `json:"labels"`            // label names, never nil
+	Links       []kanban.Link `json:"links"`
+	CompletedAt *time.Time    `json:"completed_at"`
 }
 
 func summarize(t kanban.Task) TaskSummary {
 	s := TaskSummary{
-		ID:                t.ID,
-		Key:               t.Key,
-		Title:             t.Title,
-		Status:            t.Status,
-		Assignee:          t.Assignee,
-		AssigneeName:      t.AssigneeName,
-		Position:          t.Position,
-		Labels:            make([]string, len(t.Labels)),
-		Links:             t.Links,
-		ChecklistProgress: t.ChecklistProgress,
-		CommentCount:      t.CommentCount,
-		CompletedAt:       t.CompletedAt,
+		TaskBrief:   brief(t),
+		Labels:      make([]string, len(t.Labels)),
+		Links:       t.Links,
+		CompletedAt: t.CompletedAt,
 	}
 	if t.Project != nil {
 		s.Project = t.Project.Name
@@ -53,6 +56,111 @@ func summarize(t kanban.Task) TaskSummary {
 		s.Labels[i] = l.Name
 	}
 	return s
+}
+
+// CreateResult is the output of create_task.
+type CreateResult struct {
+	TaskBrief
+	Checklists []NewChecklist `json:"checklists"` // never nil
+}
+
+// NewChecklist gives the ids of a new checklist and of its items, in the order given.
+type NewChecklist struct {
+	ID      int64   `json:"id"`
+	Title   string  `json:"title"`
+	ItemIDs []int64 `json:"item_ids"` // never nil
+}
+
+// MoveResult is the output of move_task.
+type MoveResult struct {
+	TaskBrief
+	Above *string `json:"above"` // task key; null at an end of the column
+	Below *string `json:"below"`
+}
+
+// ChecklistResult is the output of save_checklist and check_items. It has only the changed checklists.
+type ChecklistResult struct {
+	TaskBrief
+	Checklists []ChecklistBrief `json:"checklists"`
+}
+
+// ChecklistBrief is a checklist with no item text.
+type ChecklistBrief struct {
+	ID         int64       `json:"id"`
+	Title      string      `json:"title"`
+	Ordered    bool        `json:"ordered"`
+	NextItemID *int64      `json:"next_item_id"`
+	Items      []ItemState `json:"items"` // never nil
+}
+
+// ItemState is a checklist item with no text.
+type ItemState struct {
+	ID      int64 `json:"id"`
+	Done    bool  `json:"done"`
+	Blocked bool  `json:"blocked"`
+}
+
+// CommentResult is the output of add_comment and edit_comment.
+type CommentResult struct {
+	TaskBrief
+	CommentID int64 `json:"comment_id"`
+	ThreadID  int64 `json:"thread_id"` // id of the top-level comment of the thread
+}
+
+// TaskDeleted is the output of delete_checklist and delete_comment.
+type TaskDeleted struct {
+	TaskBrief
+	Deleted string `json:"deleted"` // for example "checklist 5" or "comment 7"
+}
+
+// checklistResult returns the task brief with each checklist for which keep is true.
+func checklistResult(t kanban.Task, keep func(kanban.Checklist) bool) ChecklistResult {
+	out := ChecklistResult{TaskBrief: brief(t), Checklists: []ChecklistBrief{}}
+	for _, cl := range t.Checklists {
+		if !keep(cl) {
+			continue
+		}
+		cb := ChecklistBrief{ID: cl.ID, Title: cl.Title, Ordered: cl.Ordered, NextItemID: cl.NextItemID, Items: make([]ItemState, len(cl.Items))}
+		for i, it := range cl.Items {
+			cb.Items[i] = ItemState{ID: it.ID, Done: it.Done, Blocked: it.Blocked}
+		}
+		out.Checklists = append(out.Checklists, cb)
+	}
+	return out
+}
+
+// newestChecklist returns the id of the checklist that a create added. The service loads the task in the
+// same transaction, and the checklists table has an INTEGER PRIMARY KEY, so the new row has the largest id.
+func newestChecklist(t kanban.Task) int64 {
+	var id int64
+	for _, cl := range t.Checklists {
+		id = max(id, cl.ID)
+	}
+	return id
+}
+
+// newestComment returns the id of the comment that AddComment added. The service loads the task in the
+// same transaction, and the comments table has AUTOINCREMENT, so the new row has the largest id.
+func newestComment(t kanban.Task) int64 {
+	var id int64
+	for _, th := range t.Comments {
+		id = max(id, th.ID)
+		for _, c := range th.Replies {
+			id = max(id, c.ID)
+		}
+	}
+	return id
+}
+
+// commentResult returns the task brief with the comment id and the id of its thread.
+func commentResult(t kanban.Task, id int64) CommentResult {
+	out := CommentResult{TaskBrief: brief(t), CommentID: id}
+	for _, th := range t.Comments {
+		if th.ID == id || slices.ContainsFunc(th.Replies, func(c kanban.Comment) bool { return c.ID == id }) {
+			out.ThreadID = th.ID
+		}
+	}
+	return out
 }
 
 // Catalog is the output of list_projects_and_labels.
@@ -212,6 +320,28 @@ type projectRefIn struct {
 // searchRule tells what a list_project_notes query matches.
 var searchRule = fmt.Sprintf("words to find in the title or body of a note; whole words match, and a word of 4 or more letters also matches the start of a longer word, so deploy finds deployment; words of one letter are ignored; at most %d notes, the notes that match more words first", kanban.NoteSearchMax)
 
+// resultFields starts the result sentence of each write tool description that returns a task brief.
+const resultFields = "The result has the task fields `id`, `key`, `title`, `status`, `assignee`, `assignee_name`, `position`, `checklist_progress` and `comment_count`, with no description or comments"
+
+// commentFields is the result sentence of add_comment and edit_comment.
+const commentFields = resultFields + ", and also `comment_id` and `thread_id`, the id of the top-level comment of the thread."
+
+// mapTask returns f(t), or err when err is not nil.
+func mapTask[T any](t kanban.Task, err error, f func(kanban.Task) T) (T, error) {
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return f(t), nil
+}
+
+// deleted returns a function that maps a task to a TaskDeleted result for the deleted entry "what id".
+func deleted(what string, id int64) func(kanban.Task) TaskDeleted {
+	return func(t kanban.Task) TaskDeleted {
+		return TaskDeleted{TaskBrief: brief(t), Deleted: what + " " + strconv.FormatInt(id, 10)}
+	}
+}
+
 // validStatuses is the status list for tool descriptions.
 var validStatuses = "Valid statuses: " + kanban.StatusNames() + "."
 
@@ -268,8 +398,9 @@ func addTools(ts *toolSet, svc *kanban.Service) {
 		})
 
 	addTool(ts, "create_task", false,
-		"Create a task at the bottom of a column. `status` defaults to `todo`. "+validStatuses+" `assignee` is `user` (default) or `agent`. `assignee_name` is the name of one worker agent and needs `assignee: agent`. `project` is an existing project name or id. `labels` are names, and a new name creates the label. `links` are pull request URLs, Linear ticket URLs, bare ticket IDs like PRO-1256, or other URLs. You can include checklists in the same call. Set `ordered` to true when the items must be done in sequence. To break a ticket into tasks, call this once per task and put the ticket ID in `links` of each.",
-		func(ctx context.Context, in createTaskIn) (kanban.Task, error) {
+		"Create a task at the bottom of a column. `status` defaults to `todo`. "+validStatuses+" `assignee` is `user` (default) or `agent`. `assignee_name` is the name of one worker agent and needs `assignee: agent`. `project` is an existing project name or id. `labels` are names, and a new name creates the label. `links` are pull request URLs, Linear ticket URLs, bare ticket IDs like PRO-1256, or other URLs. You can include checklists in the same call. Set `ordered` to true when the items must be done in sequence. To break a ticket into tasks, call this once per task and put the ticket ID in `links` of each. "+
+			resultFields+", and `checklists` with the `id`, `title` and `item_ids` of each new checklist, with the items in the order you gave.",
+		func(ctx context.Context, in createTaskIn) (CreateResult, error) {
 			ct := kanban.CreateTaskInput{Title: in.Title, Description: in.Description, Status: kanban.Status(in.Status),
 				Assignee: in.Assignee, AssigneeName: in.AssigneeName, Project: in.Project, Labels: in.Labels, Links: in.Links}
 			for _, cl := range in.Checklists {
@@ -279,22 +410,35 @@ func addTools(ts *toolSet, svc *kanban.Service) {
 				}
 				ct.Checklists = append(ct.Checklists, kanban.ChecklistInput{Title: cl.Title, Ordered: cl.Ordered, Items: items})
 			}
-			return svc.CreateTask(ctx, ct)
-		})
-
-	addTool(ts, "update_task", false,
-		"Change fields of a task. Fields you omit do not change. `labels` and `links` replace the full list, so include the entries you want to keep. An empty `project` string removes the task from its project. `assignee` is `user` or `agent`. `assignee_name` is the name of one worker agent and needs `assignee: agent`. An empty `assignee_name` clears the name, and `assignee: user` also clears it. This tool does not change status. Use move_task for that.",
-		func(ctx context.Context, in updateTaskIn) (kanban.Task, error) {
-			return taskRef(in.Task, func(id int64) (kanban.Task, error) {
-				return svc.UpdateTask(ctx, id, kanban.UpdateTaskInput{Title: in.Title, Description: in.Description,
-					Project: in.Project, Assignee: in.Assignee, AssigneeName: in.AssigneeName, Labels: in.Labels, Links: in.Links})
+			t, err := svc.CreateTask(ctx, ct)
+			return mapTask(t, err, func(t kanban.Task) CreateResult {
+				out := CreateResult{TaskBrief: brief(t), Checklists: make([]NewChecklist, len(t.Checklists))}
+				for i, cl := range t.Checklists {
+					out.Checklists[i] = NewChecklist{ID: cl.ID, Title: cl.Title, ItemIDs: make([]int64, len(cl.Items))}
+					for j, it := range cl.Items {
+						out.Checklists[i].ItemIDs[j] = it.ID
+					}
+				}
+				return out
 			})
 		})
 
+	addTool(ts, "update_task", false,
+		"Change fields of a task. Fields you omit do not change. `labels` and `links` replace the full list, so include the entries you want to keep. An empty `project` string removes the task from its project. `assignee` is `user` or `agent`. `assignee_name` is the name of one worker agent and needs `assignee: agent`. An empty `assignee_name` clears the name, and `assignee: user` also clears it. This tool does not change status. Use move_task for that. "+
+			resultFields+". Call get_task to read the full task.",
+		func(ctx context.Context, in updateTaskIn) (TaskBrief, error) {
+			t, err := taskRef(in.Task, func(id int64) (kanban.Task, error) {
+				return svc.UpdateTask(ctx, id, kanban.UpdateTaskInput{Title: in.Title, Description: in.Description,
+					Project: in.Project, Assignee: in.Assignee, AssigneeName: in.AssigneeName, Labels: in.Labels, Links: in.Links})
+			})
+			return mapTask(t, err, brief)
+		})
+
 	addTool(ts, "move_task", false,
-		"Change the status of a task, its position in the column, or both. "+validStatuses+" With no `before` or `after`, the task goes to the bottom of the target column. `before` and `after` are task keys in the target column. Give at most one. The done column sorts by completion time, so a move to done takes no `before` or `after`. A move to blocked, in_review, or done assigns the task to the user and clears `assignee_name`.",
-		func(ctx context.Context, in moveTaskIn) (kanban.Task, error) {
-			return taskRef(in.Task, func(id int64) (kanban.Task, error) {
+		"Change the status of a task, its position in the column, or both. "+validStatuses+" With no `before` or `after`, the task goes to the bottom of the target column. `before` and `after` are task keys in the target column. Give at most one. The done column sorts by completion time, so a move to done takes no `before` or `after`. A move to blocked, in_review, or done assigns the task to the user and clears `assignee_name`. "+
+			resultFields+", and `above` and `below`, the keys of the tasks next to it in the column, or null at an end. `assignee` and `assignee_name` are the values after the move.",
+		func(ctx context.Context, in moveTaskIn) (MoveResult, error) {
+			t, err := taskRef(in.Task, func(id int64) (kanban.Task, error) {
 				before, err := optionalRef(in.Before)
 				if err != nil {
 					return kanban.Task{}, err
@@ -305,6 +449,15 @@ func addTools(ts *toolSet, svc *kanban.Service) {
 				}
 				return svc.MoveTask(ctx, id, kanban.MoveInput{Status: kanban.Status(in.Status), BeforeID: before, AfterID: after})
 			})
+			if err != nil {
+				return MoveResult{}, err
+			}
+			out := MoveResult{TaskBrief: brief(t)}
+			// A different writer can delete the task after the move. The move result stays valid.
+			if out.Above, out.Below, err = svc.Neighbors(ctx, t.ID); kanban.CodeOf(err) == kanban.CodeNotFound {
+				err = nil
+			}
+			return out, err
 		})
 
 	addTool(ts, "delete_task", false,
@@ -318,49 +471,67 @@ func addTools(ts *toolSet, svc *kanban.Service) {
 		})
 
 	addTool(ts, "save_checklist", false,
-		"Create a checklist or change one. To create, give `task` and no `checklist_id`. To edit, give `checklist_id` and the fields to change. On edit, each of `title`, `ordered`, and `items` that you omit keeps its stored value. `items` is the complete item list in the order you want. An item with `id` is kept with its done state. An item with no `id` is added. An existing item you leave out of `items` is deleted, and `items: []` deletes all items. `ordered: true` means items must be completed from the top down. This tool does not mark items done. Use check_items for that.",
-		func(ctx context.Context, in saveChecklistIn) (kanban.Task, error) {
+		"Create a checklist or change one. To create, give `task` and no `checklist_id`. To edit, give `checklist_id` and the fields to change. On edit, each of `title`, `ordered`, and `items` that you omit keeps its stored value. `items` is the complete item list in the order you want. An item with `id` is kept with its done state. An item with no `id` is added. An existing item you leave out of `items` is deleted, and `items: []` deletes all items. `ordered: true` means items must be completed from the top down. This tool does not mark items done. Use check_items for that. "+
+			resultFields+", and `checklists` with only the saved checklist: `id`, `title`, `ordered`, `next_item_id`, and `items` with `id`, `done` and `blocked`, in order. A new item gets its id here.",
+		func(ctx context.Context, in saveChecklistIn) (ChecklistResult, error) {
+			var t kanban.Task
+			var err error
+			id := in.ChecklistID
 			switch {
 			case (in.Task == "") == (in.ChecklistID == 0):
-				return kanban.Task{}, &kanban.Error{Code: kanban.CodeInvalid, Message: "give exactly one of task and checklist_id"}
+				return ChecklistResult{}, &kanban.Error{Code: kanban.CodeInvalid, Message: "give exactly one of task and checklist_id"}
 			case in.Task != "":
 				cl := kanban.ChecklistInput{Title: deref(in.Title), Ordered: deref(in.Ordered), Items: deref(in.Items)}
-				return taskRef(in.Task, func(id int64) (kanban.Task, error) { return svc.CreateChecklist(ctx, id, cl) })
+				t, err = taskRef(in.Task, func(id int64) (kanban.Task, error) { return svc.CreateChecklist(ctx, id, cl) })
+				id = newestChecklist(t)
 			default:
-				return svc.SaveChecklist(ctx, in.ChecklistID, kanban.ChecklistUpdate{Title: in.Title, Ordered: in.Ordered, Items: in.Items})
+				t, err = svc.SaveChecklist(ctx, in.ChecklistID, kanban.ChecklistUpdate{Title: in.Title, Ordered: in.Ordered, Items: in.Items})
 			}
-		})
-
-	addTool(ts, "delete_checklist", false,
-		"Delete a checklist and all its items. This cannot be undone.",
-		func(ctx context.Context, in checklistRefIn) (kanban.Task, error) {
-			return svc.DeleteChecklist(ctx, in.ChecklistID)
-		})
-
-	addTool(ts, "check_items", false,
-		"Mark checklist items done, or not done when `done` is false. `done` defaults to true. Item ids come from get_task. In an ordered checklist, an item is blocked until every item above it is done, and a call that marks a blocked item fails with a message that names the blocking item. To complete several items of an ordered checklist in one call, list the ids from the top down. If one item fails, no item changes.",
-		func(ctx context.Context, in checkItemsIn) (kanban.Task, error) {
-			return svc.SetItemsDone(ctx, in.ItemIDs, in.Done == nil || *in.Done)
-		})
-
-	addTool(ts, "add_comment", false,
-		"Add a comment to a task as the agent. To reply, give `reply_to` with the id of a comment from get_task. A reply to a reply joins the same thread. Use comments for notes to the user, such as progress, questions, or the reason for a change. Call edit_comment or delete_comment to change or remove your own comments. A `[name](/api/attachments/N)` reference in a comment is a file that the user attached.",
-		func(ctx context.Context, in addCommentIn) (kanban.Task, error) {
-			return taskRef(in.Task, func(id int64) (kanban.Task, error) {
-				return svc.AddComment(ctx, id, kanban.CommentInput{Body: in.Body, ParentID: in.ReplyTo})
+			return mapTask(t, err, func(t kanban.Task) ChecklistResult {
+				return checklistResult(t, func(cl kanban.Checklist) bool { return cl.ID == id })
 			})
 		})
 
+	addTool(ts, "delete_checklist", false,
+		"Delete a checklist and all its items. This cannot be undone. "+resultFields+", and `deleted`, for example `checklist 5`.",
+		func(ctx context.Context, in checklistRefIn) (TaskDeleted, error) {
+			t, err := svc.DeleteChecklist(ctx, in.ChecklistID)
+			return mapTask(t, err, deleted("checklist", in.ChecklistID))
+		})
+
+	addTool(ts, "check_items", false,
+		"Mark checklist items done, or not done when `done` is false. `done` defaults to true. Item ids come from get_task, create_task or save_checklist. In an ordered checklist, an item is blocked until every item above it is done, and a call that marks a blocked item fails with a message that names the blocking item. To complete several items of an ordered checklist in one call, list the ids from the top down. If one item fails, no item changes. "+
+			resultFields+", and `checklists` with each checklist that holds one of the items, in the same form as save_checklist: `id`, `title`, `ordered`, `next_item_id`, and `items` with `id`, `done` and `blocked`.",
+		func(ctx context.Context, in checkItemsIn) (ChecklistResult, error) {
+			t, err := svc.SetItemsDone(ctx, in.ItemIDs, in.Done == nil || *in.Done)
+			return mapTask(t, err, func(t kanban.Task) ChecklistResult {
+				return checklistResult(t, func(cl kanban.Checklist) bool {
+					return slices.ContainsFunc(cl.Items, func(it kanban.Item) bool { return slices.Contains(in.ItemIDs, it.ID) })
+				})
+			})
+		})
+
+	addTool(ts, "add_comment", false,
+		"Add a comment to a task as the agent. To reply, give `reply_to` with the id of a comment, from get_task or from an earlier result. A reply to a reply joins the same thread. Use comments for notes to the user, such as progress, questions, or the reason for a change. Call edit_comment or delete_comment to change or remove your own comments. A `[name](/api/attachments/N)` reference in a comment is a file that the user attached. "+commentFields,
+		func(ctx context.Context, in addCommentIn) (CommentResult, error) {
+			t, err := taskRef(in.Task, func(id int64) (kanban.Task, error) {
+				return svc.AddComment(ctx, id, kanban.CommentInput{Body: in.Body, ParentID: in.ReplyTo})
+			})
+			return mapTask(t, err, func(t kanban.Task) CommentResult { return commentResult(t, newestComment(t)) })
+		})
+
 	addTool(ts, "edit_comment", false,
-		"Replace the text of a comment and mark it edited. `comment_id` comes from get_task. You can edit only your own comments, which have `author` agent.",
-		func(ctx context.Context, in editCommentIn) (kanban.Task, error) {
-			return svc.EditComment(ctx, in.CommentID, in.Body)
+		"Replace the text of a comment and mark it edited. `comment_id` comes from get_task. You can edit only your own comments, which have `author` agent. "+commentFields,
+		func(ctx context.Context, in editCommentIn) (CommentResult, error) {
+			t, err := svc.EditComment(ctx, in.CommentID, in.Body)
+			return mapTask(t, err, func(t kanban.Task) CommentResult { return commentResult(t, in.CommentID) })
 		})
 
 	addTool(ts, "delete_comment", false,
-		"Permanently delete a comment. This cannot be undone. `comment_id` comes from get_task. You can delete only your own comments, which have `author` agent. The delete of a top-level comment also deletes all its replies, including replies by the user.",
-		func(ctx context.Context, in commentRefIn) (kanban.Task, error) {
-			return svc.DeleteComment(ctx, in.CommentID)
+		"Permanently delete a comment. This cannot be undone. `comment_id` comes from get_task. You can delete only your own comments, which have `author` agent. The delete of a top-level comment also deletes all its replies, including replies by the user. "+resultFields+", and `deleted`, for example `comment 7`.",
+		func(ctx context.Context, in commentRefIn) (TaskDeleted, error) {
+			t, err := svc.DeleteComment(ctx, in.CommentID)
+			return mapTask(t, err, deleted("comment", in.CommentID))
 		})
 
 	addTool(ts, "list_projects_and_labels", true,

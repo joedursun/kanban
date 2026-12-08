@@ -89,6 +89,8 @@ A move to Blocked, In Review, or Done assigns the task back to you. Your side of
 
 `list_tasks` returns summaries: id, key, title, status, assignee, assignee name, position, project and label names, links, checklist progress, comment count and completion time. It omits the description, so the agent reads a task with `get_task`.
 
+A write tool returns a short result, not the task. The result has the id, key, title, status, assignee and assignee name, position, checklist progress and comment count of the task. It also has the ids that the next call needs. `create_task` gives the id of each new checklist and its item ids. `save_checklist` and `check_items` give the changed checklists, with the id, done state and blocked state of each item and the next item id. `add_comment` and `edit_comment` give the comment id and the thread id. `move_task` gives the keys of the tasks above and below it in the column. `delete_checklist` and `delete_comment` give the deleted entry. No write result has the description, comment bodies, checklist item text or project context. To read them, the agent calls `get_task`.
+
 The agent can also create tasks, split a ticket into several tasks, check off checklist items, and write project notes when a decision closes. The tool descriptions in [internal/mcpserver/tools.go](internal/mcpserver/tools.go) are the full reference.
 
 ## Coordinator agents
