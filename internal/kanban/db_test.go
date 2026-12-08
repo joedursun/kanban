@@ -1093,3 +1093,26 @@ func TestTwoServicesShareFile(t *testing.T) {
 		t.Fatalf("b's task position = %d, want 1", fromB.Position)
 	}
 }
+
+// The real Open upgrades a version 6 database. Old event rows stay and get no task title.
+func TestUpgradeV6AddsEventTaskTitle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	v6 := realMigrations(t)
+	delete(v6, "migrations/0007_event_task_title.sql")
+	old := openFS(t, path, v6)
+	if _, err := old.db.ExecContext(t.Context(), `INSERT INTO events
+		(tx_seq, name, created_at, actor_kind, actor_name, task_id, data) VALUES (1, 'task.moved', ?, 'user', 'user', 3, '{}')`, seedTime); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	s := openInternal(t, path)
+	var seq, taskID int64
+	var title sql.NullString
+	if err := s.db.QueryRowContext(t.Context(), "SELECT seq, task_id, task_title FROM events").Scan(&seq, &taskID, &title); err != nil {
+		t.Fatalf("read event: %v", err)
+	}
+	if seq != 1 || taskID != 3 || title.Valid {
+		t.Fatalf("event = %d, %d, %v, want 1, 3, NULL", seq, taskID, title)
+	}
+}

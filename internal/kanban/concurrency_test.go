@@ -93,3 +93,82 @@ func TestReadsDoNotTakeWriteLock(t *testing.T) {
 		}
 	}
 }
+
+// Two services on one file emit at the same time. A reader never sees a gap in seq,
+// and each transaction keeps its events together under one tx_seq.
+func TestTwoServicesEmitWithNoGap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	services := []*kanban.Service{openAt(t, path), openAt(t, path)}
+	reader := openAt(t, path)
+	const perService = 30
+	ev := kanban.TestEvent{Name: kanban.EventLabelCreated}
+
+	done := make(chan struct{})
+	readErr := make(chan error, 1)
+	go func() {
+		defer close(readErr)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if err := checkSeqDense(t, reader); err != nil {
+				readErr <- err
+				return
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*perService)
+	for range perService {
+		for _, s := range services {
+			wg.Go(func() { errs <- kanban.Emit(t.Context(), s, nil, ev, ev) })
+		}
+	}
+	wg.Wait()
+	close(done)
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent emit: %v", err)
+		}
+	}
+	if err := <-readErr; err != nil {
+		t.Fatal(err)
+	}
+	evs := eventsAfter(t, reader, 0)
+	if len(evs) != 2*2*perService {
+		t.Fatalf("got %d events, want %d", len(evs), 2*2*perService)
+	}
+	for i := 0; i < len(evs); i += 2 {
+		if evs[i].TxSeq != evs[i].Seq || evs[i+1].TxSeq != evs[i].Seq {
+			t.Fatalf("events %d and %d have tx_seq %d and %d, want %d", evs[i].Seq, evs[i+1].Seq, evs[i].TxSeq, evs[i+1].TxSeq, evs[i].Seq)
+		}
+	}
+	if err := checkSeqDense(t, reader); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkSeqDense reads all seq values in one query and returns an error if they are not 1..n.
+func checkSeqDense(t *testing.T, s *kanban.Service) error {
+	rows, err := kanban.DB(s).QueryContext(t.Context(), "SELECT seq FROM events ORDER BY seq")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var want int64 = 1
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			return err
+		}
+		if seq != want {
+			return fmt.Errorf("reader sees seq %d before seq %d", seq, want)
+		}
+		want++
+	}
+	return rows.Err()
+}

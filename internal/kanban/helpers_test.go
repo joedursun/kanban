@@ -1,8 +1,10 @@
 package kanban_test
 
 import (
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -230,4 +232,85 @@ func labelNames(task kanban.Task) []string {
 		out[i] = l.Name
 	}
 	return out
+}
+
+// eventRow is one row of the events table. Data is the decoded JSON payload.
+type eventRow struct {
+	Seq           int64
+	TxSeq         int64
+	Name          kanban.EventName
+	Actor         kanban.Actor
+	TaskID        *int64
+	TaskTitle     *string
+	ProjectID     *int64
+	PrevProjectID *int64
+	Data          map[string]any
+}
+
+// eventHead returns the highest seq in the events table, or 0 when it is empty.
+func eventHead(t *testing.T, s *kanban.Service) int64 {
+	t.Helper()
+	var head int64
+	if err := kanban.DB(s).QueryRowContext(t.Context(), "SELECT COALESCE(MAX(seq), 0) FROM events").Scan(&head); err != nil {
+		t.Fatalf("read event head: %v", err)
+	}
+	return head
+}
+
+// eventsAfter returns the event rows with seq above after, in seq order.
+func eventsAfter(t *testing.T, s *kanban.Service, after int64) []eventRow {
+	t.Helper()
+	rows, err := kanban.DB(s).QueryContext(t.Context(), `SELECT seq, tx_seq, name, actor_kind, actor_name,
+		task_id, task_title, project_id, prev_project_id, data FROM events WHERE seq > ? ORDER BY seq`, after)
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	defer rows.Close()
+	var out []eventRow
+	for rows.Next() {
+		var e eventRow
+		var data string
+		if err := rows.Scan(&e.Seq, &e.TxSeq, &e.Name, &e.Actor.Kind, &e.Actor.Name,
+			&e.TaskID, &e.TaskTitle, &e.ProjectID, &e.PrevProjectID, &data); err != nil {
+			t.Fatalf("scan event: %v", err)
+		}
+		if err := json.Unmarshal([]byte(data), &e.Data); err != nil {
+			t.Fatalf("event %d data %q: %v", e.Seq, data, err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	return out
+}
+
+// wantEventNames checks the names of evs in order.
+func wantEventNames(t *testing.T, evs []eventRow, want ...kanban.EventName) {
+	t.Helper()
+	got := make([]kanban.EventName, len(evs))
+	for i, e := range evs {
+		got[i] = e.Name
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("event names = %v, want %v", got, want)
+	}
+}
+
+// wantEventData checks that the data of e equals want after a JSON round trip of want.
+// Thus Go ints in want compare equal to the float64 values of the decoded data.
+func wantEventData(t *testing.T, e eventRow, want any) {
+	t.Helper()
+	b, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("marshal want: %v", err)
+	}
+	var w map[string]any
+	if err := json.Unmarshal(b, &w); err != nil {
+		t.Fatalf("want data is not a JSON object: %v", err)
+	}
+	if !reflect.DeepEqual(e.Data, w) {
+		got, _ := json.Marshal(e.Data)
+		t.Fatalf("event %d %s data = %s, want %s", e.Seq, e.Name, got, b)
+	}
 }
