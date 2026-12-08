@@ -78,6 +78,19 @@ func (e *env) subscribe() <-chan sseEvent {
 // nextChange waits for the next change event and returns its rev.
 func nextChange(t *testing.T, ch <-chan sseEvent) int64 {
 	t.Helper()
+	return *nextChangeData(t, ch).Rev
+}
+
+// changeData is the data of a change event.
+type changeData struct {
+	Rev   *int64 `json:"rev"`
+	Epoch string `json:"epoch"`
+	Head  *int64 `json:"head"`
+}
+
+// nextChangeData waits for the next change event and returns its data.
+func nextChangeData(t *testing.T, ch <-chan sseEvent) changeData {
+	t.Helper()
 	deadline := time.After(eventDeadline)
 	for {
 		select {
@@ -88,13 +101,11 @@ func nextChange(t *testing.T, ch <-chan sseEvent) int64 {
 			if ev.event != "change" {
 				continue
 			}
-			var data struct {
-				Rev *int64 `json:"rev"`
-			}
+			var data changeData
 			if err := json.Unmarshal([]byte(ev.data), &data); err != nil || data.Rev == nil {
 				t.Fatalf("change data = %q, want {\"rev\": n}", ev.data)
 			}
-			return *data.Rev
+			return data
 		case <-deadline:
 			t.Fatal("no change event before the deadline")
 		}
