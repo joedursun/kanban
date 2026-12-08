@@ -95,6 +95,15 @@ type addCommentIn struct {
 	ReplyTo int64  `json:"reply_to,omitempty" jsonschema:"id of a comment from get_task; omit to start a new thread"`
 }
 
+type editCommentIn struct {
+	CommentID int64  `json:"comment_id" jsonschema:"id of one of your comments from get_task"`
+	Body      string `json:"body" jsonschema:"the new comment text"`
+}
+
+type commentRefIn struct {
+	CommentID int64 `json:"comment_id" jsonschema:"id of one of your comments from get_task"`
+}
+
 type checklistRefIn struct {
 	ChecklistID int64 `json:"checklist_id"`
 }
@@ -267,11 +276,23 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		})
 
 	addTool(srv, "add_comment", false,
-		"Add a comment to a task as the agent. To reply, give `reply_to` with the id of a comment from get_task. A reply to a reply joins the same thread. Use comments for notes to the user, such as progress, questions, or the reason for a change. You cannot edit or delete comments. A `[name](/api/attachments/N)` reference in a comment is a file that the user attached.",
+		"Add a comment to a task as the agent. To reply, give `reply_to` with the id of a comment from get_task. A reply to a reply joins the same thread. Use comments for notes to the user, such as progress, questions, or the reason for a change. Call edit_comment or delete_comment to change or remove your own comments. A `[name](/api/attachments/N)` reference in a comment is a file that the user attached.",
 		func(ctx context.Context, in addCommentIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) {
 				return svc.AddComment(ctx, id, kanban.CommentInput{Body: in.Body, ParentID: in.ReplyTo, Author: kanban.AuthorAgent})
 			})
+		})
+
+	addTool(srv, "edit_comment", false,
+		"Replace the text of a comment and mark it edited. `comment_id` comes from get_task. You can edit only your own comments, which have `author` agent.",
+		func(ctx context.Context, in editCommentIn) (kanban.Task, error) {
+			return svc.EditComment(ctx, in.CommentID, in.Body, kanban.AuthorAgent)
+		})
+
+	addTool(srv, "delete_comment", false,
+		"Permanently delete a comment. This cannot be undone. `comment_id` comes from get_task. You can delete only your own comments, which have `author` agent. The delete of a top-level comment also deletes all its replies, including replies by the user.",
+		func(ctx context.Context, in commentRefIn) (kanban.Task, error) {
+			return svc.DeleteComment(ctx, in.CommentID, kanban.AuthorAgent)
 		})
 
 	addTool(srv, "list_projects_and_labels", true,

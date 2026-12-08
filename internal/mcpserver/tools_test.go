@@ -13,17 +13,17 @@ import (
 )
 
 var toolNames = []string{
-	"add_comment", "check_items", "create_task", "delete_checklist", "delete_project_note", "delete_task", "get_project",
-	"get_task", "list_project_notes", "list_projects_and_labels", "list_tasks", "move_task", "save_checklist", "save_label",
-	"save_project", "save_project_note", "update_task",
+	"add_comment", "check_items", "create_task", "delete_checklist", "delete_comment", "delete_project_note", "delete_task",
+	"edit_comment", "get_project", "get_task", "list_project_notes", "list_projects_and_labels", "list_tasks", "move_task",
+	"save_checklist", "save_label", "save_project", "save_project_note", "update_task",
 }
 
 var readOnlyTools = []string{"list_tasks", "get_task", "list_projects_and_labels", "list_project_notes", "get_project"}
 
 // destructiveTools keep the default DestructiveHint.
-var destructiveTools = []string{"delete_task", "delete_checklist", "delete_project_note"}
+var destructiveTools = []string{"delete_task", "delete_checklist", "delete_comment", "delete_project_note"}
 
-const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment. Each task has an assignee, user or agent. Your queue is list_tasks with assignee agent. Before you work on a task, read it and its comments with get_task. Continue a task that is in_progress first. Next, take a task in blocked or in_review. The user assigned it back to you with new comments, so read them, move the task to in_progress, and continue. Otherwise take the first todo task; the user orders that column. Move a task to in_progress when you start it. When you finish, move it to in_review, which assigns it back to the user. If you need the user, add a comment and move the task to blocked. A project has a description and notes. A note is one fact that many tasks of the project use: a constraint, a closed decision, or the path of a plan file. For a task with a project, get_task returns the project description, the pinned notes in full, and the id and title of each other note. With no task, call get_project to read the same block. Call list_project_notes to read the other notes that apply to your work. Do not copy a project note into a task. When a decision task closes, write the answer as a note with save_project_note and put the source link in the body. A note title states the fact. Pin a note only if a task can cause damage without it."
+const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment. Call edit_comment or delete_comment to change or remove your own comment. Each task has an assignee, user or agent. Your queue is list_tasks with assignee agent. Before you work on a task, read it and its comments with get_task. Continue a task that is in_progress first. Next, take a task in blocked or in_review. The user assigned it back to you with new comments, so read them, move the task to in_progress, and continue. Otherwise take the first todo task; the user orders that column. Move a task to in_progress when you start it. When you finish, move it to in_review, which assigns it back to the user. If you need the user, add a comment and move the task to blocked. A project has a description and notes. A note is one fact that many tasks of the project use: a constraint, a closed decision, or the path of a plan file. For a task with a project, get_task returns the project description, the pinned notes in full, and the id and title of each other note. With no task, call get_project to read the same block. Call list_project_notes to read the other notes that apply to your work. Do not copy a project note into a task. When a decision task closes, write the answer as a note with save_project_note and put the source link in the body. A note title states the fact. Pin a note only if a task can cause damage without it."
 
 func listTools(t *testing.T, cs *mcp.ClientSession) map[string]*mcp.Tool {
 	t.Helper()
@@ -161,6 +161,8 @@ var requiredInputs = map[string][]string{
 	"save_project":             nil,
 	"save_label":               nil,
 	"add_comment":              {"task", "body"},
+	"edit_comment":             {"comment_id", "body"},
+	"delete_comment":           {"comment_id"},
 	"list_project_notes":       {"project"},
 	"save_project_note":        nil,
 	"delete_project_note":      {"note_id"},
@@ -413,6 +415,54 @@ func TestAddComment(t *testing.T) {
 		if !strings.Contains(tools[name].Description, "comments") {
 			t.Fatalf("%s description does not mention comments: %q", name, tools[name].Description)
 		}
+	}
+}
+
+// edit_comment and delete_comment change only comments of the agent and return the task.
+func TestEditDeleteComment(t *testing.T) {
+	svc, cs := newSession(t)
+	callTask(t, cs, "create_task", map[string]any{"title": "x"})
+	task := callTask(t, cs, "add_comment", map[string]any{"task": "K-1", "body": "mine"})
+	mine := task.Comments[0].ID
+	userTask, err := svc.AddComment(t.Context(), task.ID, kanban.CommentInput{Body: "user reply", ParentID: mine})
+	if err != nil {
+		t.Fatalf("AddComment: %v", err)
+	}
+	userReply := userTask.Comments[0].Replies[0].ID
+
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"edit_comment", map[string]any{"comment_id": userReply, "body": "x"}},
+		{"delete_comment", map[string]any{"comment_id": userReply}},
+	} {
+		if msg := callErr(t, cs, tc.tool, tc.args); !strings.Contains(msg, "only its own comments") {
+			t.Fatalf("%s on a user comment: %q", tc.tool, msg)
+		}
+	}
+
+	task = callTask(t, cs, "edit_comment", map[string]any{"comment_id": mine, "body": "  mine 2  "})
+	if c := task.Comments[0]; c.Body != "mine 2" || c.EditedAt == nil || c.Replies[0].Body != "user reply" {
+		t.Fatalf("edit_comment comment = %+v", c)
+	}
+
+	task = callTask(t, cs, "delete_comment", map[string]any{"comment_id": mine})
+	if len(task.Comments) != 0 || task.CommentCount != 0 {
+		t.Fatalf("delete_comment comments, count = %+v, %d, want none", task.Comments, task.CommentCount)
+	}
+
+	tools := listTools(t, cs)
+	if desc := tools["add_comment"].Description; !strings.Contains(desc, "edit_comment") || strings.Contains(desc, "cannot edit") {
+		t.Fatalf("add_comment description = %q", desc)
+	}
+	for _, name := range []string{"edit_comment", "delete_comment"} {
+		if !strings.Contains(tools[name].Description, "own comments") {
+			t.Fatalf("%s description does not state the author rule: %q", name, tools[name].Description)
+		}
+	}
+	if !strings.Contains(tools["delete_comment"].Description, "replies") {
+		t.Fatal("delete_comment description does not state that replies go too")
 	}
 }
 

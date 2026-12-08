@@ -46,7 +46,7 @@ With the server running, register its MCP endpoint:
 claude mcp add --transport http --scope user kanban http://127.0.0.1:4747/mcp
 ```
 
-If you would rather not keep a server running, Claude Code can start the MCP server itself over stdio. It has the same 17 tools and reads the same database file.
+If you would rather not keep a server running, Claude Code can start the MCP server itself over stdio. It has the same 19 tools and reads the same database file.
 
 ```sh
 claude mcp add --scope user kanban -- kanban mcp
@@ -65,7 +65,7 @@ The board has six columns: Backlog, Todo, In Progress, Blocked, In Review, and D
 - **Filters.** Filter by project, by one or more labels, or by text. The filters live in the URL hash, so you can bookmark a filtered board.
 - **Links.** Paste a GitHub pull request URL and the task gets a `#238` chip. A ticket ID such as `PRO-1256` becomes a ticket chip. A search for `PRO-1256` finds every task linked to that ticket.
 - **Checklists.** A task can have several. In an ordered checklist, the checkbox of an item stays disabled until every item above it is done. Reorder items by drag, or with Alt+Up and Alt+Down.
-- **Comments.** Each comment can have replies, one level deep. Cmd+Enter or Ctrl+Enter sends. You can edit and delete comments. The agent can only add them.
+- **Comments.** Each comment can have replies, one level deep. Cmd+Enter or Ctrl+Enter sends. You can edit and delete any comment. The agent can edit and delete only its own comments.
 - **Attachments.** Drop or paste an image or a file into a description or a comment. Images show inline and other files show as links. The limit is 10 MB per file. The file is stored in the database, and its type comes from its bytes, not from its name.
 - **Projects.** A project has a description of up to 2000 characters and a list of notes. A note is one fact that many tasks depend on, such as "Postgres 15 is the minimum version". When the agent reads a task, it gets the project description and the pinned notes with it, so you write that context once.
 

@@ -37,6 +37,11 @@ func TestToolErrors(t *testing.T) {
 	svc, cs := newSession(t)
 	task := callTask(t, cs, "create_task", map[string]any{"title": "x", "checklists": []any{map[string]any{"items": []string{"a"}}}})
 	clID := task.Checklists[0].ID
+	withComment, err := svc.AddComment(t.Context(), task.ID, kanban.CommentInput{Body: "by the user"})
+	if err != nil {
+		t.Fatalf("AddComment: %v", err)
+	}
+	userComment := withComment.Comments[0].ID
 	// Kanban has the most pinned notes it can have.
 	if _, err := svc.SaveProject(t.Context(), kanban.ProjectInput{Name: "Kanban"}); err != nil {
 		t.Fatalf("SaveProject: %v", err)
@@ -82,6 +87,16 @@ func TestToolErrors(t *testing.T) {
 			map[string]any{"task": "K-999", "body": "x"}, ""},
 		{"add_comment unknown reply_to", "add_comment",
 			map[string]any{"task": "K-1", "body": "x", "reply_to": 999}, ""},
+		{"edit_comment unknown comment_id", "edit_comment",
+			map[string]any{"comment_id": 999, "body": "x"}, "comment 999 not found"},
+		{"edit_comment empty body", "edit_comment",
+			map[string]any{"comment_id": userComment, "body": " "}, ""},
+		{"edit_comment user comment", "edit_comment",
+			map[string]any{"comment_id": userComment, "body": "x"}, "only its own comments"},
+		{"delete_comment unknown comment_id", "delete_comment",
+			map[string]any{"comment_id": 999}, "comment 999 not found"},
+		{"delete_comment user comment", "delete_comment",
+			map[string]any{"comment_id": userComment}, "only its own comments"},
 		{"save_project description over limit", "save_project",
 			map[string]any{"name": "Long", "description": strings.Repeat("x", kanban.ProjectDescriptionMax+1)}, strconv.Itoa(kanban.ProjectDescriptionMax + 1)},
 		{"save_project_note with project and note_id", "save_project_note",

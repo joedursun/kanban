@@ -14,7 +14,7 @@ import (
 // maxBody is the size limit of a REST request body.
 const maxBody = 1 << 20
 
-const codeForbidden = "forbidden"
+const codeForbidden = kanban.CodeForbidden
 
 var (
 	errTooLarge     = &kanban.Error{Code: kanban.CodeInvalid, Message: "request body is larger than 1 MB"}
@@ -22,9 +22,10 @@ var (
 )
 
 var statusOf = map[string]int{
-	kanban.CodeInvalid:  http.StatusBadRequest,
-	kanban.CodeNotFound: http.StatusNotFound,
-	kanban.CodeConflict: http.StatusConflict,
+	kanban.CodeInvalid:   http.StatusBadRequest,
+	kanban.CodeNotFound:  http.StatusNotFound,
+	kanban.CodeConflict:  http.StatusConflict,
+	kanban.CodeForbidden: http.StatusForbidden,
 }
 
 func badRequest(format string, args ...any) error {
