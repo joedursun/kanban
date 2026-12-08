@@ -1,6 +1,7 @@
 package kanban_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -159,4 +160,43 @@ func TestCommentFailedWriteEmitsNothing(t *testing.T) {
 	_, err = s.AddComment(t.Context(), task.ID, kanban.CommentInput{Body: "x", ParentID: 999})
 	wantCode(t, err, kanban.CodeNotFound)
 	wantEventNames(t, eventsAfter(t, s, start))
+}
+
+// Each comment event has the task, its title and its project.
+func TestCommentEventsEnvelope(t *testing.T) {
+	s := newService(t)
+	p := mustProject(t, s, "Kanban")
+	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "x", Project: "Kanban"})
+	start := eventHead(t, s)
+	id := addComment(t, s, task.ID, kanban.CommentInput{Body: "a"})
+	if _, err := s.EditComment(t.Context(), id, "b"); err != nil {
+		t.Fatalf("EditComment: %v", err)
+	}
+	if _, err := s.DeleteComment(t.Context(), id); err != nil {
+		t.Fatalf("DeleteComment: %v", err)
+	}
+	evs := eventsAfter(t, s, start)
+	wantEventNames(t, evs, kanban.EventCommentAdded, kanban.EventCommentEdited, kanban.EventCommentDeleted)
+	for _, e := range evs {
+		wantEventRef(t, e, task.ID, "x", &p.ID, nil)
+	}
+}
+
+// The delete of a thread with 201 replies lists 200 reply ids and sets reply_ids_truncated.
+func TestCommentDeletedEventTruncatesReplyIDs(t *testing.T) {
+	s := newService(t)
+	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "x"})
+	top := addComment(t, s, task.ID, kanban.CommentInput{Body: "top"})
+	for i := range 201 {
+		mustComment(t, s, task.ID, kanban.CommentInput{Body: fmt.Sprint(i), ParentID: top})
+	}
+	start := eventHead(t, s)
+	if _, err := s.DeleteComment(t.Context(), top); err != nil {
+		t.Fatalf("DeleteComment: %v", err)
+	}
+	evs := eventsAfter(t, s, start)
+	wantEventNames(t, evs, kanban.EventCommentDeleted)
+	if ids := evs[0].Data["reply_ids"].([]any); len(ids) != 200 || evs[0].Data["reply_ids_truncated"] != true {
+		t.Fatalf("reply_ids has %d entries, truncated %v; want 200, true", len(ids), evs[0].Data["reply_ids_truncated"])
+	}
 }
