@@ -18,7 +18,7 @@ var statusRank = func() string {
 	return b.String() + " END"
 }()
 
-const taskSelect = `SELECT t.id, t.title, t.description, t.status, t.assignee, t.position, t.created_at, t.updated_at,
+const taskSelect = `SELECT t.id, t.title, t.description, t.status, t.assignee, t.assignee_name, t.position, t.created_at, t.updated_at,
   t.completed_at, p.id, p.name, p.color
 FROM tasks t LEFT JOIN projects p ON p.id = t.project_id`
 
@@ -72,6 +72,21 @@ func (s *Service) filterSQL(ctx context.Context, tx *txn, f TaskFilter) (string,
 			return "", nil, err
 		}
 		add("t.assignee = ?", f.Assignee)
+	}
+	// The filter value none is not a valid name. It selects the agent tasks with no name.
+	if name := f.AssigneeName; name != "" {
+		assignee := cmp.Or(Author(f.Assignee), AuthorAgent)
+		if name == noneRef {
+			if err := needsAgent(assignee, name); err != nil {
+				return "", nil, err
+			}
+			add("t.assignee = ? AND t.assignee_name = ''", AuthorAgent)
+		} else {
+			if err := checkAssigneeName(assignee, name); err != nil {
+				return "", nil, err
+			}
+			add("t.assignee_name = ?", name)
+		}
 	}
 	if f.Project != "" {
 		id, err := resolveProject(ctx, tx, f.Project)
@@ -132,6 +147,9 @@ func (s *Service) CreateTask(ctx context.Context, in CreateTaskInput) (Task, err
 		if err := checkActor("assignee", assignee); err != nil {
 			return 0, err
 		}
+		if err := checkAssigneeName(assignee, in.AssigneeName); err != nil {
+			return 0, err
+		}
 		projectID, err := resolveProject(ctx, tx, in.Project)
 		if err != nil {
 			return 0, err
@@ -144,8 +162,8 @@ func (s *Service) CreateTask(ctx context.Context, in CreateTaskInput) (Task, err
 		} else if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM tasks WHERE status = ?", st).Scan(&pos); err != nil {
 			return 0, err
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (title, description, status, assignee, position, project_id, created_at, updated_at, completed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, pos, projectID, now, now, completed)
+		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (title, description, status, assignee, assignee_name, position, project_id, created_at, updated_at, completed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, in.AssigneeName, pos, projectID, now, now, completed)
 		if err != nil {
 			return 0, err
 		}
@@ -164,7 +182,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, pos, p
 				return 0, err
 			}
 		}
-		return id, emitCreated(ctx, tx, id, st, pos, assignee, in.Description)
+		return id, emitCreated(ctx, tx, id, st, pos, assignee, in.AssigneeName, in.Description)
 	})
 }
 
@@ -216,15 +234,28 @@ func (s *Service) UpdateTask(ctx context.Context, id int64, in UpdateTaskInput) 
 		if len(changes) > 0 {
 			tx.emit(EventTaskUpdated, ref, payload{"changes": changes})
 		}
-		if in.Assignee != nil {
-			if err := checkActor("assignee", *in.Assignee); err != nil {
-				return 0, err
-			}
-			if *in.Assignee != old.Assignee {
-				if err := set("assignee", *in.Assignee); err != nil {
+		if in.Assignee != nil || in.AssigneeName != nil {
+			assignee, name := old.Assignee, old.AssigneeName
+			if in.Assignee != nil {
+				if err := checkActor("assignee", *in.Assignee); err != nil {
 					return 0, err
 				}
-				emitAssigned(tx, id, old.Assignee, *in.Assignee, "set")
+				assignee = *in.Assignee
+			}
+			// An omitted name stays, except that a task of the user has no name.
+			if in.AssigneeName != nil {
+				name = *in.AssigneeName
+			} else if assignee == AuthorUser {
+				name = ""
+			}
+			if err := checkAssigneeName(assignee, name); err != nil {
+				return 0, err
+			}
+			if assignee != old.Assignee || name != old.AssigneeName {
+				if _, err := tx.ExecContext(ctx, "UPDATE tasks SET assignee = ?, assignee_name = ? WHERE id = ?", assignee, name, id); err != nil {
+					return 0, err
+				}
+				emitAssigned(tx, id, old.Assignee, assignee, old.AssigneeName, name, "set")
 			}
 		}
 		if in.Labels != nil {
@@ -259,7 +290,7 @@ func (s *Service) DeleteTask(ctx context.Context, id int64) error {
 		if err := closeGap(ctx, tx, task.Status, task.Position); err != nil {
 			return err
 		}
-		p := payload{"status": task.Status, "assignee": task.Assignee, "counts": payload{
+		p := payload{"status": task.Status, "assignee": task.Assignee, "assignee_name": task.AssigneeName, "counts": payload{
 			"comments": task.CommentCount, "checklists": checklists, "items": task.ChecklistProgress.Total, "attachments": attachments,
 		}}
 		cutList(p, "labels", labelNamesOf(task.Labels))
@@ -269,7 +300,7 @@ func (s *Service) DeleteTask(ctx context.Context, id int64) error {
 }
 
 // emitCreated emits task.created with a snapshot of the new task. It emits no child events.
-func emitCreated(ctx context.Context, tx *txn, id int64, st Status, pos int, assignee Author, description string) error {
+func emitCreated(ctx context.Context, tx *txn, id int64, st Status, pos int, assignee Author, name, description string) error {
 	labels, err := taskLabelNames(ctx, tx, id)
 	if err != nil {
 		return err
@@ -291,7 +322,7 @@ func emitCreated(ctx context.Context, tx *txn, id int64, st Status, pos int, ass
 		snap[i] = payload{"id": cl.ID, "title": cl.Title, "ordered": cl.Ordered}
 		cutList(snap[i], "items", items)
 	}
-	p := payload{"status": st, "position": pos, "assignee": assignee}
+	p := payload{"status": st, "position": pos, "assignee": assignee, "assignee_name": name}
 	cutText(p, "description", description)
 	cutList(p, "labels", labels)
 	cutList(p, "links", links)
@@ -423,7 +454,7 @@ func queryTasks(ctx context.Context, tx *txn, suffix string, args ...any) ([]Tas
 		var created, updated string
 		var completed, pName, pColor sql.NullString
 		var pID sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Title, &t.Description, &t.Status, &t.Assignee, &t.Position, &created, &updated,
+		if err := rows.Scan(&t.ID, &t.Title, &t.Description, &t.Status, &t.Assignee, &t.AssigneeName, &t.Position, &created, &updated,
 			&completed, &pID, &pName, &pColor); err != nil {
 			return nil, err
 		}

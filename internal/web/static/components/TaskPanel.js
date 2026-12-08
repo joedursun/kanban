@@ -103,6 +103,7 @@ export function TaskPanel() {
         <select value=${task.assignee} onChange=${(e) => updateTask(task, { assignee: e.currentTarget.value })}>
           ${Object.entries(ACTORS).map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}
         </select>
+        ${task.assignee_name && html`<span class="muted" title="Worker agent">${task.assignee_name}</span>`}
       <//>
       <${Field} name="Project">
         <select value=${task.project ? String(task.project.id) : ''} onChange=${(e) => updateTask(task, { project: e.currentTarget.value })}>

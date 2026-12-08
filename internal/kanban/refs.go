@@ -53,7 +53,7 @@ var (
 
 var hexColorRE = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
-// noneRef is the project ref that means no project.
+// noneRef is the ref that means no project. In a task filter it also means the agent tasks with no worker name.
 const noneRef = "none"
 
 func (et entityTable) selectSQL() string {

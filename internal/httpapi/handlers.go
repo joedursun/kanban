@@ -94,7 +94,8 @@ type itemsDoneInput struct {
 func taskFilter(r *http.Request) kanban.TaskFilter {
 	q := r.URL.Query()
 	f := kanban.TaskFilter{View: q.Get("view"), Project: q.Get("project"), Labels: q["label"], Assignee: q.Get("assignee"),
-		Query: q.Get("q")}
+		AssigneeName: q.Get("assignee_name"),
+		Query:        q.Get("q")}
 	for _, st := range q["status"] {
 		f.Status = append(f.Status, kanban.Status(st))
 	}

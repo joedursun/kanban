@@ -6,8 +6,8 @@ import (
 	"database/sql"
 )
 
-// setAssignee sets assignee to the second argument when the first argument is true.
-const setAssignee = "assignee = CASE WHEN ? THEN ? ELSE assignee END"
+// setAssignee takes the args handBack, assignee, handBack. When handBack is true, it sets assignee and clears assignee_name.
+const setAssignee = "assignee = CASE WHEN ? THEN ? ELSE assignee END, assignee_name = CASE WHEN ? THEN '' ELSE assignee_name END"
 
 // MoveTask changes the status of a task, its position in the column, or both.
 func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, error) {
@@ -20,7 +20,8 @@ func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, e
 			return 0, err
 		}
 		var assignee Author
-		if err := tx.QueryRowContext(ctx, "SELECT assignee FROM tasks WHERE id = ?", id).Scan(&assignee); err != nil {
+		var name string
+		if err := tx.QueryRowContext(ctx, "SELECT assignee, assignee_name FROM tasks WHERE id = ?", id).Scan(&assignee, &name); err != nil {
 			return 0, err
 		}
 		to := cmp.Or(in.Status, from)
@@ -41,11 +42,11 @@ func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, e
 				return 0, err
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE tasks SET status = ?, position = 0, completed_at = ?, updated_at = ?, "+setAssignee+" WHERE id = ?",
-				Done, completed, now, handBack, AuthorUser, id)
+				Done, completed, now, handBack, AuthorUser, handBack, id)
 			if err != nil {
 				return 0, err
 			}
-			emitMove(tx, id, from, pos, to, 0, handBack, assignee)
+			emitMove(tx, id, from, pos, to, 0, handBack, assignee, name)
 			return id, nil
 		}
 
@@ -83,18 +84,18 @@ func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, e
 			return 0, err
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE tasks SET status = ?, position = ?, completed_at = NULL, updated_at = ?, "+setAssignee+" WHERE id = ?",
-			to, target, now, handBack, AuthorUser, id)
+			to, target, now, handBack, AuthorUser, handBack, id)
 		if err != nil {
 			return 0, err
 		}
-		emitMove(tx, id, from, pos, to, target, handBack, assignee)
+		emitMove(tx, id, from, pos, to, target, handBack, assignee, name)
 		return id, nil
 	})
 }
 
 // emitMove emits task.moved for a status change or task.reordered for a new position in the column.
 // A hand-back from the agent adds task.assigned.
-func emitMove(tx *txn, id int64, from Status, fromPos int, to Status, toPos int, handBack bool, assignee Author) {
+func emitMove(tx *txn, id int64, from Status, fromPos int, to Status, toPos int, handBack bool, assignee Author, name string) {
 	switch {
 	case from != to:
 		tx.emit(EventTaskMoved, onTask(id), payload{
@@ -105,13 +106,13 @@ func emitMove(tx *txn, id int64, from Status, fromPos int, to Status, toPos int,
 		tx.emit(EventTaskReordered, onTask(id), payload{"status": to, "from_position": fromPos, "to_position": toPos})
 	}
 	if handBack && assignee != AuthorUser {
-		emitAssigned(tx, id, assignee, AuthorUser, "hand_back")
+		emitAssigned(tx, id, assignee, AuthorUser, name, "", "hand_back")
 	}
 }
 
-// emitAssigned emits task.assigned. reason is "set" or "hand_back".
-func emitAssigned(tx *txn, id int64, from, to Author, reason string) {
-	tx.emit(EventTaskAssigned, onTask(id), payload{"from": from, "to": to, "reason": reason})
+// emitAssigned emits task.assigned with the assignees and the assignee names. reason is "set" or "hand_back".
+func emitAssigned(tx *txn, id int64, from, to Author, fromName, toName, reason string) {
+	tx.emit(EventTaskAssigned, onTask(id), payload{"from": from, "to": to, "from_name": fromName, "to_name": toName, "reason": reason})
 }
 
 // taskPlace returns the status, the position, and completed_at of a task.

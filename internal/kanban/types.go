@@ -182,6 +182,7 @@ type Task struct {
 	Description       string          `json:"description"`
 	Status            Status          `json:"status"`
 	Assignee          Author          `json:"assignee"`
+	AssigneeName      string          `json:"assignee_name"` // worker name; "" means no name
 	Position          int             `json:"position"`
 	Project           *ProjectRef     `json:"project"`
 	Labels            []Label         `json:"labels"` // never nil, sorted by name
@@ -224,12 +225,13 @@ type CommentInput struct {
 }
 
 type TaskFilter struct {
-	View     string   // "" or "active", "backlog", "all"; other values are invalid (field "view")
-	Status   []Status // narrows the view
-	Project  string   // "" any; "0" or "none" no project; else id or name
-	Labels   []string // ids or names; the task must have all of them
-	Assignee string   // "" any; else "user" or "agent"
-	Query    string
+	View         string   // "" or "active", "backlog", "all"; other values are invalid (field "view")
+	Status       []Status // narrows the view
+	Project      string   // "" any; "0" or "none" no project; else id or name
+	Labels       []string // ids or names; the task must have all of them
+	Assignee     string   // "" any; else "user" or "agent"
+	AssigneeName string   // "" any; "none" agent tasks with no name; else a worker name
+	Query        string
 }
 
 type ItemInput struct {
@@ -251,24 +253,26 @@ type ChecklistUpdate struct {
 }
 
 type CreateTaskInput struct {
-	Title       string           `json:"title"`
-	Description string           `json:"description"`
-	Status      Status           `json:"status"`
-	Assignee    Author           `json:"assignee"` // "" means user
-	Project     string           `json:"project"`
-	Labels      []string         `json:"labels"`
-	Links       []string         `json:"links"`
-	Checklists  []ChecklistInput `json:"checklists"`
+	Title        string           `json:"title"`
+	Description  string           `json:"description"`
+	Status       Status           `json:"status"`
+	Assignee     Author           `json:"assignee"` // "" means user
+	AssigneeName string           `json:"assignee_name"`
+	Project      string           `json:"project"`
+	Labels       []string         `json:"labels"`
+	Links        []string         `json:"links"`
+	Checklists   []ChecklistInput `json:"checklists"`
 }
 
 // UpdateTaskInput fields that are nil do not change.
 type UpdateTaskInput struct {
-	Title       *string   `json:"title"`
-	Description *string   `json:"description"`
-	Project     *string   `json:"project"`
-	Assignee    *Author   `json:"assignee"`
-	Labels      *[]string `json:"labels"`
-	Links       *[]string `json:"links"`
+	Title        *string   `json:"title"`
+	Description  *string   `json:"description"`
+	Project      *string   `json:"project"`
+	Assignee     *Author   `json:"assignee"`
+	AssigneeName *string   `json:"assignee_name"` // "" clears the name
+	Labels       *[]string `json:"labels"`
+	Links        *[]string `json:"links"`
 }
 
 type MoveInput struct {

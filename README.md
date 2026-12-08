@@ -58,12 +58,12 @@ Then assign a task to the agent in the UI and ask Claude Code to work its kanban
 
 ## What is on the board
 
-A task has a key such as `K-12`, a title, a description, a status, an assignee, an optional project, labels, links, checklists, and comments.
+A task has a key such as `K-12`, a title, a description, a status, an assignee with an optional worker name, an optional project, labels, links, checklists, and comments.
 
 The board has six columns: Backlog, Todo, In Progress, Blocked, In Review, and Done. The Active view hides Backlog and shows Done tasks for 14 days after you complete them. The Backlog and All views show the rest.
 
 - **Cards.** Drag a card to move it between columns or to reorder it in a column. The `+` in a column header adds a task. Type a title, press Enter, and type the next one.
-- **Assignee.** Each task belongs to you or to the agent. Click the chip on a card to switch. A card of the agent has an accent line on its left edge, and the Everyone, Mine, and Agent tabs filter the board.
+- **Assignee.** Each task belongs to you or to the agent. When a coordinator assigns a task to a worker agent, the chip also shows the worker name, for example `Agent · worker-k31`. Click the chip on a card to switch. A card of the agent has an accent line on its left edge, and the Everyone, Mine, and Agent tabs filter the board.
 - **Filters.** Filter by project, by one or more labels, or by text. The filters live in the URL hash, so you can bookmark a filtered board.
 - **Links.** Paste a GitHub pull request URL and the task gets a `#238` chip. A ticket ID such as `PRO-1256` becomes a ticket chip. A search for `PRO-1256` finds every task linked to that ticket.
 - **Checklists.** A task can have several. In an ordered checklist, the checkbox of an item stays disabled until every item above it is done. Reorder items by drag, or with Alt+Up and Alt+Down.
@@ -79,7 +79,7 @@ The board updates live. The server checks the database for new commits every 250
 
 The MCP server sends the agent its instructions when it connects, so you do not need to put the rules in a prompt. They come to this:
 
-1. The queue of the agent is every task assigned to it, in board order.
+1. The queue of the agent is the agent tasks with no worker name, in board order. A worker agent has its own queue, the tasks with its name. See [Assign a task to a worker](#assign-a-task-to-a-worker).
 2. A task that is In Progress comes first.
 3. Next is a task in Blocked or In Review that you assigned back to the agent. It reads your new comments, moves the task to In Progress, and continues.
 4. Otherwise it takes the top task in Todo. You control the order of that column.
@@ -87,7 +87,7 @@ The MCP server sends the agent its instructions when it connects, so you do not 
 
 A move to Blocked, In Review, or Done assigns the task back to you. Your side of the loop is short. Read the comment, reply, and click the assignee chip to send the task back, or drag it to Done.
 
-`list_tasks` returns summaries: id, key, title, status, assignee, position, project and label names, links, checklist progress, comment count and completion time. It omits the description, so the agent reads a task with `get_task`.
+`list_tasks` returns summaries: id, key, title, status, assignee, assignee name, position, project and label names, links, checklist progress, comment count and completion time. It omits the description, so the agent reads a task with `get_task`.
 
 The agent can also create tasks, split a ticket into several tasks, check off checklist items, and write project notes when a decision closes. The tool descriptions in [internal/mcpserver/tools.go](internal/mcpserver/tools.go) are the full reference.
 
@@ -229,6 +229,8 @@ A result with `truncated: true` tells you that events after your cursor are gone
 
 Each event has an actor with a kind, `user` or `agent`, and a name. A name matches `^[a-z0-9][a-z0-9._-]{0,63}$`. The name `user` belongs only to kind `user`.
 
+The actor name tells who wrote a change. The task field `assignee_name` tells which worker owns a task. They are separate fields. A coordinator writes with its actor name, for example `coord`, and puts the worker name in `assignee_name`, never its own name. Only a worker uses one value for both.
+
 | Writer | Actor |
 | --- | --- |
 | Web UI and REST API | Always `user`. |
@@ -247,7 +249,35 @@ Subagents in Claude Code can share the connection of their parent. Then they sha
 - The coordinator passes `actor` on its own writes, for example `coord`. It puts only that name in `exclude_actors`.
 - Each worker passes its own `actor`, for example `worker-k31`. A worker that forgets it writes as `agent`, and the coordinator still sees the event.
 - The coordinator must never exclude the connection name. If it does, it misses the events of each worker that forgets its `actor`.
-- Give each worker a task key in its prompt. The server instructions tell an agent with a task key to work only on that task. Without a key, two workers can take the same top task from the `agent` queue.
+- Assign each task of a worker to the worker name. A worker takes only the tasks with its name, so two workers do not take the same task. The agent tasks with no name are the queue of the coordinator.
+- Also give each worker a task key in its prompt. The server instructions tell an agent with a task key to work only on that task.
+
+### Assign a task to a worker
+
+A coordinator gives a task to a worker with `update_task`:
+
+```json
+{"task": "K-31", "actor": "coord", "assignee": "agent", "assignee_name": "worker-k31"}
+```
+
+`list_tasks` filters by the worker name:
+
+| `assignee_name` | Result |
+| --- | --- |
+| empty or omitted | No filter on the name. `assignee: agent` lists all agent tasks, with and without a name. |
+| `none` | The agent tasks with no name. |
+| a worker name | The tasks of that worker. |
+
+A change of the assignee or of the name writes one `task.assigned` event with both names. `""` means no name:
+
+```json
+{"from": "agent", "to": "agent", "from_name": "", "to_name": "worker-k31", "reason": "set"}
+```
+
+- A name needs `assignee: agent`. An assignment to the user clears the name.
+- A move to Blocked, In Review, or Done clears the name. A task that you send back to the agent has no name, so it goes to the coordinator.
+- A name follows the actor name rules. `user`, `agent` and `none` are reserved and are not valid names. Give `worker-k31`, not `agent:worker-k31`.
+- The name is a label. Each writer can set, change or clear it.
 
 ### Cost and known weaknesses
 
@@ -274,6 +304,8 @@ The same binary reads and writes the board from a shell. Add `--json` to a comma
 kanban project add "Website" --description "Relaunch of the marketing site"
 kanban task add "Draft the pricing page" -p Website -l copy -a agent
 kanban task list -a agent
+kanban task assign K-1 agent --assignee-name worker-k31
+kanban task list --assignee-name none
 kanban task move K-1 in_progress
 kanban task show K-1
 kanban note add Website "Postgres 15 is the minimum version" --pinned

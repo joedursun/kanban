@@ -1098,9 +1098,7 @@ func TestTwoServicesShareFile(t *testing.T) {
 // The real Open upgrades a version 6 database. Old event rows stay and get no task title.
 func TestUpgradeV6AddsEventTaskTitle(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "k.db")
-	v6 := realMigrations(t)
-	delete(v6, "migrations/0007_event_task_title.sql")
-	old := openFS(t, path, v6)
+	old := openFS(t, path, migrationsThrough(t, 6))
 	if _, err := old.db.ExecContext(t.Context(), `INSERT INTO events
 		(tx_seq, name, created_at, actor_kind, actor_name, task_id, data) VALUES (1, 'task.moved', ?, 'user', 'user', 3, '{}')`, seedTime); err != nil {
 		t.Fatal(err)
@@ -1121,9 +1119,7 @@ func TestUpgradeV6AddsEventTaskTitle(t *testing.T) {
 // The real Open upgrades a version 7 database. Old tasks get an empty assignee_name.
 func TestUpgradeV7AddsAssigneeName(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "k.db")
-	v7 := realMigrations(t)
-	delete(v7, "migrations/0008_assignee_name.sql")
-	old := openFS(t, path, v7)
+	old := openFS(t, path, migrationsThrough(t, 7))
 	if _, err := old.db.ExecContext(t.Context(), `INSERT INTO tasks
 		(id, title, status, position, created_at, updated_at, assignee) VALUES (1, 'Seeded', 'todo', 0, ?, ?, 'agent')`,
 		seedTime, seedTime); err != nil {
