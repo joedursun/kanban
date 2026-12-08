@@ -29,3 +29,14 @@ func cutList[T any](p payload, field string, v []T) {
 	}
 	p[field] = v
 }
+
+// change is the {from, to} diff of one field.
+func change(from, to any) payload { return payload{"from": from, "to": to} }
+
+// textChange is the {from, to} diff of a free text field. It cuts each side like cutText.
+func textChange(from, to string) payload {
+	d := payload{}
+	cutText(d, "from", from)
+	cutText(d, "to", to)
+	return d
+}

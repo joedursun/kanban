@@ -191,17 +191,14 @@ func (s *Service) UpdateTask(ctx context.Context, id int64, in UpdateTaskInput) 
 				if err := set("title", title); err != nil {
 					return 0, err
 				}
-				changes["title"] = payload{"from": old.Title, "to": title}
+				changes["title"] = change(old.Title, title)
 			}
 		}
 		if in.Description != nil && *in.Description != old.Description {
 			if err := set("description", *in.Description); err != nil {
 				return 0, err
 			}
-			d := payload{}
-			cutText(d, "from", old.Description)
-			cutText(d, "to", *in.Description)
-			changes["description"] = d
+			changes["description"] = textChange(old.Description, *in.Description)
 		}
 		if in.Project != nil {
 			p, err := lookupProject(ctx, tx, *in.Project)
@@ -212,7 +209,7 @@ func (s *Service) UpdateTask(ctx context.Context, id int64, in UpdateTaskInput) 
 				if err := set("project_id", to); err != nil {
 					return 0, err
 				}
-				changes["project"] = payload{"from": eventProject(old.Project), "to": eventProject(p)}
+				changes["project"] = change(eventProject(old.Project), eventProject(p))
 				ref.PrevProjectID = from
 			}
 		}
@@ -527,4 +524,16 @@ func eachRow(ctx context.Context, tx querier, query string, args []any, fn func(
 		}
 	}
 	return rows.Err()
+}
+
+// queryIDs runs query and returns the ids in its first column. The slice is never nil.
+func queryIDs(ctx context.Context, tx querier, query string, args ...any) ([]int64, error) {
+	ids := []int64{}
+	err := eachRow(ctx, tx, query, args, func(rows *sql.Rows) error {
+		var id int64
+		err := rows.Scan(&id)
+		ids = append(ids, id)
+		return err
+	})
+	return ids, err
 }

@@ -50,10 +50,10 @@ func (s *Service) SaveChecklist(ctx context.Context, checklistID int64, in Check
 		}
 		changes := payload{}
 		if in.Title != nil && *in.Title != title {
-			changes["title"] = payload{"from": title, "to": *in.Title}
+			changes["title"] = change(title, *in.Title)
 		}
 		if in.Ordered != nil && *in.Ordered != ordered {
-			changes["ordered"] = payload{"from": ordered, "to": *in.Ordered}
+			changes["ordered"] = change(ordered, *in.Ordered)
 		}
 		if len(changes) > 0 {
 			tx.emit(EventChecklistUpdated, onTask(taskID), payload{"checklist_id": checklistID, "changes": changes})

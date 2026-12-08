@@ -49,8 +49,13 @@ func (s *Service) AddAttachment(ctx context.Context, taskID int64, name string, 
 			return err
 		}
 		a.URL = attachmentURL(a.ID)
-		a.CreatedAt, err = parseTime(now)
-		return err
+		if a.CreatedAt, err = parseTime(now); err != nil {
+			return err
+		}
+		tx.emit(EventAttachmentAdded, onTask(taskID), payload{
+			"attachment_id": a.ID, "name": a.Name, "content_type": a.ContentType, "size": a.Size, "url": a.URL,
+		})
+		return nil
 	})
 	return a, err
 }

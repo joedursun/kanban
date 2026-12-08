@@ -111,65 +111,78 @@ func (et entityTable) find(ctx context.Context, tx *txn, ref string) (entity, er
 }
 
 // save creates an entity when id is 0 and updates it otherwise. An empty name or color keeps the old value.
-func (et entityTable) save(ctx context.Context, tx *txn, now string, id int64, name, color string) (entity, error) {
+// It returns the entity before and after the write. old is the zero entity for a create.
+func (et entityTable) save(ctx context.Context, tx *txn, now string, id int64, name, color string) (old, e entity, err error) {
 	name = strings.TrimSpace(name)
 	if digitsRE.MatchString(name) || strings.EqualFold(name, noneRef) {
-		return entity{}, invalid("name", "%s name %q is not allowed, because it reads as an id or as %q", et.kind, name, noneRef)
+		return old, e, invalid("name", "%s name %q is not allowed, because it reads as an id or as %q", et.kind, name, noneRef)
 	}
-	var old entity
 	if id != 0 {
 		var ok bool
-		var err error
 		if old, ok, err = et.get(ctx, tx, "WHERE e.id = ?", id); err != nil {
-			return old, err
+			return old, e, err
 		} else if !ok {
-			return old, notFound("%s %d not found", et.kind, id)
+			return old, e, notFound("%s %d not found", et.kind, id)
 		}
 		name, color = cmp.Or(name, old.Name), cmp.Or(color, old.Color)
 	}
 	if name == "" {
-		return old, invalid("name", "%s name is empty", et.kind)
+		return old, e, invalid("name", "%s name is empty", et.kind)
 	}
 	if color == "" {
 		var n int
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+et.table).Scan(&n); err != nil {
-			return old, err
+			return old, e, err
 		}
 		color = Palette[n%len(Palette)]
 	}
 	if !hexColorRE.MatchString(color) {
-		return old, invalid("color", "invalid color %q, want #rrggbb", color)
+		return old, e, invalid("color", "invalid color %q, want #rrggbb", color)
 	}
 	if dup, ok, err := et.byName(ctx, tx, name); err != nil {
-		return old, err
+		return old, e, err
 	} else if ok && dup.ID != id {
-		return old, conflict("a %s named %q already exists", et.kind, dup.Name)
+		return old, e, conflict("a %s named %q already exists", et.kind, dup.Name)
 	}
 	if id == 0 {
 		res, err := tx.ExecContext(ctx, "INSERT INTO "+et.table+" (name, color, created_at) VALUES (?, ?, ?)",
 			name, color, now)
 		if err != nil {
-			return old, err
+			return old, e, err
 		}
 		if id, err = res.LastInsertId(); err != nil {
-			return old, err
+			return old, e, err
 		}
 	} else if _, err := tx.ExecContext(ctx, "UPDATE "+et.table+" SET name = ?, color = ? WHERE id = ?", name, color, id); err != nil {
-		return old, err
+		return old, e, err
 	}
-	e, _, err := et.get(ctx, tx, "WHERE e.id = ?", id)
+	e, _, err = et.get(ctx, tx, "WHERE e.id = ?", id)
+	return old, e, err
+}
+
+// delete deletes an entity and returns it as it was before the delete.
+func (et entityTable) delete(ctx context.Context, tx *txn, id int64) (entity, error) {
+	e, ok, err := et.get(ctx, tx, "WHERE e.id = ?", id)
+	if err != nil {
+		return e, err
+	} else if !ok {
+		return e, notFound("%s %d not found", et.kind, id)
+	}
+	_, err = tx.ExecContext(ctx, "DELETE FROM "+et.table+" WHERE id = ?", id)
 	return e, err
 }
 
-func (et entityTable) delete(ctx context.Context, tx *txn, id int64) error {
-	res, err := tx.ExecContext(ctx, "DELETE FROM "+et.table+" WHERE id = ?", id)
-	if err != nil {
-		return err
+// entityChanges returns the {from, to} diff of each field that differs between old and e.
+func entityChanges(old, e entity) payload {
+	changes := payload{}
+	if old.Name != e.Name {
+		changes["name"] = change(old.Name, e.Name)
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return notFound("%s %d not found", et.kind, id)
+	if old.Color != e.Color {
+		changes["color"] = change(old.Color, e.Color)
 	}
-	return nil
+	if old.Description != e.Description {
+		changes["description"] = textChange(old.Description, e.Description)
+	}
+	return changes
 }
