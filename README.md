@@ -89,6 +89,179 @@ A move to Blocked, In Review, or Done assigns the task back to you. Your side of
 
 The agent can also create tasks, split a ticket into several tasks, check off checklist items, and write project notes when a decision closes. The tool descriptions in [internal/mcpserver/tools.go](internal/mcpserver/tools.go) are the full reference.
 
+## Coordinator agents
+
+A coordinator is an agent that watches the board and gives tasks to worker agents. It does not poll `list_tasks`. It calls `wait_for_events`, which returns the changes after a cursor. Each write appends one event to a log in the database, in the same transaction as the change.
+
+### Connect a coordinator
+
+Use stdio for a coordinator. This entry in `.mcp.json` starts `kanban mcp` with the agent name `agent`:
+
+```json
+{
+  "mcpServers": {
+    "kanban": {
+      "command": "kanban",
+      "args": ["mcp", "--actor", "agent"]
+    }
+  }
+}
+```
+
+`agent` is the default name. Keep it when subagents share the connection, as the actor rules below explain.
+
+Over HTTP, Claude Code stops a call that sends no byte in 60 seconds, unless the server entry has a longer `timeout`. `/mcp` sends no byte until the call returns. For this reason, `/mcp` caps a wait at 50 seconds by default. For longer waits, set `timeout` in milliseconds and start the server with `kanban serve --mcp-max-wait 4m`. Keep the cap at least one minute below the `timeout`.
+
+```json
+{
+  "mcpServers": {
+    "kanban": {
+      "type": "http",
+      "url": "http://127.0.0.1:4747/mcp",
+      "timeout": 300000,
+      "headers": {"Kanban-Actor": "agent"}
+    }
+  }
+}
+```
+
+### Wait for events
+
+The input of `wait_for_events`:
+
+```json
+{
+  "cursor": "2de26ec6.40",
+  "project": "1",
+  "names": ["task.assigned", "task.moved", "comment.added"],
+  "exclude_actors": ["coord"],
+  "timeout_ms": 240000,
+  "limit": 50
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `cursor` | Return the events after this cursor. Omit it to start at the head, which means from now. `"0"` reads from the oldest event in the log. |
+| `task` | A task key or id. Only the events of this task. |
+| `project` | A project name or id. Only the events of tasks that are in this project or that moved out of it, and of the project and its notes. |
+| `names` | The event names to include. A name that ends in `*` matches by prefix, so `checklist.item_*` matches all item events. An unknown name gives an invalid argument error. |
+| `exclude_actors` | The actor names to drop. |
+| `timeout_ms` | How long to wait when no event matches. `0` returns at once. |
+| `limit` | The maximum number of events. The default is 50 and the maximum is 200. |
+
+With no `task` and no `project`, the scope is the full board. `task` and `project` together give an invalid argument error.
+
+The timeout depends on the transport:
+
+| Transport | Default `timeout_ms` | Cap |
+| --- | --- | --- |
+| stdio, `kanban mcp` | 240 s | 25 min |
+| HTTP, `/mcp` | 50 s | 50 s, or the value of `serve --mcp-max-wait` |
+
+The server lowers a higher `timeout_ms` to the cap. A stdio call that runs longer than 2 minutes in the main conversation moves to the background in Claude Code. The result then comes back as a task notification.
+
+The output:
+
+```json
+{
+  "events": [
+    {
+      "seq": 41,
+      "event_id": "2de26ec6.41",
+      "name": "task.moved",
+      "timestamp": "2026-12-08T03:14:17Z",
+      "tx": 41,
+      "actor": {"kind": "user", "name": "user"},
+      "task": {"id": 31, "key": "K-31", "title": "Use the new search API"},
+      "project_id": 1,
+      "prev_project_id": null,
+      "data": {"from": {"position": 4, "status": "backlog"}, "to": {"position": 0, "status": "todo"}}
+    }
+  ],
+  "scope": {"project_id": 1},
+  "cursor": "2de26ec6.41",
+  "head": "2de26ec6.41",
+  "truncated": false,
+  "has_more": false
+}
+```
+
+- `scope` is `{"task_id": N}`, `{"project_id": N}` or `{"board": true}`. The tool resolves a name once. Pass the id on later calls, because a name can change.
+- `tx` is the `seq` of the first event of the same transaction. A move of an agent task to In Review writes `task.moved` and `task.assigned` with one `tx`.
+- `data` holds the fields of the change. Its fields depend on the event name.
+- `has_more` is true when more events match than `limit`. Call again at once from the returned `cursor`.
+
+The events by group:
+
+| Group | Names |
+| --- | --- |
+| Task | `task.created`, `task.updated`, `task.assigned`, `task.moved`, `task.reordered`, `task.deleted`, `task.labels_changed`, `task.links_changed` |
+| Comment | `comment.added`, `comment.edited`, `comment.deleted` |
+| Checklist | `checklist.added`, `checklist.updated`, `checklist.deleted`, `checklist.item_added`, `checklist.item_removed`, `checklist.item_text_changed`, `checklist.item_order_changed`, `checklist.item_checked`, `checklist.item_unchecked` |
+| Project | `project.created`, `project.updated`, `project.deleted` |
+| Note | `note.created`, `note.updated`, `note.deleted` |
+| Attachment | `attachment.added` |
+| Label | `label.created`, `label.updated`, `label.deleted` |
+
+Label events have no task and no project, so only the board scope returns them.
+
+### Cursor rules
+
+A cursor is `<epoch>.<seq>`. Treat it as an opaque string.
+
+- Pass the returned `cursor` to the next call. A call that ends with no match returns the head as its cursor.
+- `seq` follows the commit order of all processes on the database file. A reader never sees `seq` N+1 without N.
+- A call from an older cursor returns the same events again. Remove duplicates with `event_id`.
+- The coordinator keeps its cursor. A file in its working directory is enough. The server keeps no state for a client.
+- To start, call `wait_for_events` with `timeout_ms` 0 and no `cursor`. Then call `list_tasks` once to learn the board, and save the returned cursor.
+- After a restart, read the saved cursor and call with `timeout_ms` 0. The result has the events that came while the coordinator was down.
+
+The log keeps events for 30 days. `kanban serve` and `kanban mcp` delete older events at start and then each hour. `--event-retention` on both commands changes the limit. It takes whole days such as `7d` or a Go duration such as `12h`. `0` keeps all events. CLI commands do not delete events.
+
+A result with `truncated: true` tells you that events after your cursor are gone. The result then starts at the oldest event in the log. This occurs when the cursor is older than the log, when it is after the head, or when its epoch is not the epoch of the database file. A new database file has a new epoch. On `truncated: true`, call `list_tasks` once to learn the board, and continue from the returned cursor.
+
+### Actor rules
+
+Each event has an actor with a kind, `user` or `agent`, and a name. A name matches `^[a-z0-9][a-z0-9._-]{0,63}$`. The name `user` belongs only to kind `user`.
+
+| Writer | Actor |
+| --- | --- |
+| Web UI and REST API | Always `user`. |
+| CLI | `--as` or `KANBAN_ACTOR`, then `user`. The value is `user`, `agent`, `agent:NAME` or `NAME`. |
+| `kanban mcp` | `--actor`, then `--as`, then `KANBAN_ACTOR`, then `agent`. The value is `agent`, `agent:NAME` or `NAME`. |
+| `/mcp` | The `Kanban-Actor` header, then `agent`. The value is a `NAME`. |
+| A write tool call | The optional `actor` argument replaces the connection name for that call. |
+
+An MCP writer cannot be `user`. The value `user` gives an invalid argument error. `kanban serve --as` is an error, because REST writes as `user` and `/mcp` takes the name from the header.
+
+An agent that runs the CLI in a shell must set `KANBAN_ACTOR`, for example `KANBAN_ACTOR=agent:worker-1`. Without it, its writes show as `user`.
+
+Subagents in Claude Code can share the connection of their parent. Then they share its name, and only the `actor` argument tells them apart. Follow these rules:
+
+- Keep the connection name generic, such as `agent`.
+- The coordinator passes `actor` on its own writes, for example `coord`. It puts only that name in `exclude_actors`.
+- Each worker passes its own `actor`, for example `worker-k31`. A worker that forgets it writes as `agent`, and the coordinator still sees the event.
+- The coordinator must never exclude the connection name. If it does, it misses the events of each worker that forgets its `actor`.
+- Give each worker a task key in its prompt. The server instructions tell an agent with a task key to work only on that task. Without a key, two workers can take the same top task from the `agent` queue.
+
+### Cost and known weaknesses
+
+Each empty return costs the coordinator one model turn. An idle hour costs:
+
+| Transport and wait | Turns per idle hour |
+| --- | --- |
+| HTTP, 50 s cap | 72 |
+| HTTP, `--mcp-max-wait 4m` | 15 |
+| stdio, 240 s default | 15 |
+| stdio, 25 min cap | 2.4 |
+
+- A wait is a blocked tool call, not a push. Only a call in the main conversation moves to the background. A subagent that waits stays blocked until an event or the timeout.
+- The actor name is self-reported. Any agent can write as `coord` or as any other name. The name is a label for filters, not a security control.
+- When agents share a connection, the names depend on each agent to pass `actor`. The rules above turn a missed name into extra events, not lost events.
+- A lost cursor means one `list_tasks` call to resync. No work is lost.
+- Other MCP clients can have shorter request timeouts. If a call times out, pass a lower `timeout_ms`.
+
 ## Command line
 
 The same binary reads and writes the board from a shell. Add `--json` to a command to get JSON.
@@ -101,6 +274,8 @@ kanban task move K-1 in_progress
 kanban task show K-1
 kanban note add Website "Postgres 15 is the minimum version" --pinned
 ```
+
+By default, CLI writes show as `user`. An agent that runs the CLI sets `KANBAN_ACTOR` or `--as`, as [Actor rules](#actor-rules) describes.
 
 `kanban --help` lists the commands, and each one has its own `--help`.
 
