@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,7 +39,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		case <-sub.Done():
 			return
 		case <-sub.C():
-			msg = fmt.Sprintf("event: change\ndata: {\"rev\": %d}\n\n", s.waiter.Rev())
+			msg = s.changeMessage(r)
 		case <-keepalive.C:
 			msg = ": keepalive\n\n"
 		}
@@ -46,4 +47,25 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// changeData is the data of a change event. Epoch and Head come from the
+// event log, read after the change. They are absent if that read fails.
+type changeData struct {
+	Rev   int64  `json:"rev"`
+	Epoch string `json:"epoch,omitempty"`
+	Head  *int64 `json:"head,omitempty"`
+}
+
+// changeMessage returns the SSE change event for the current state.
+func (s *Server) changeMessage(r *http.Request) string {
+	data := changeData{Rev: s.waiter.Rev()}
+	epoch, head, err := s.svc.EventHead(r.Context())
+	if err != nil {
+		s.log.Warn("read event head", "err", err)
+	} else {
+		data.Epoch, data.Head = epoch, &head
+	}
+	b, _ := json.Marshal(data) // A struct of plain fields always encodes.
+	return fmt.Sprintf("event: change\ndata: %s\n\n", b)
 }
