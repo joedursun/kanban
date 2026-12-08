@@ -2,12 +2,14 @@ package cli_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,7 +36,13 @@ var (
 
 func openService(t *testing.T) *kanban.Service {
 	t.Helper()
-	svc, err := kanban.Open(filepath.Join(t.TempDir(), "k.db"))
+	return openDB(t, filepath.Join(t.TempDir(), "k.db"))
+}
+
+// openDB opens the database file at path until the end of the test.
+func openDB(t *testing.T, path string) *kanban.Service {
+	t.Helper()
+	svc, err := kanban.Open(path)
 	if err != nil {
 		t.Fatalf("kanban.Open: %v", err)
 	}
@@ -46,7 +54,21 @@ func openService(t *testing.T) *kanban.Service {
 // A nil body sends a GET, and other bodies send a POST of JSON.
 func restServer(t *testing.T) func(path string, body any, want int) []byte {
 	t.Helper()
-	api, err := httpapi.New(openService(t), httpapi.Options{PollInterval: 10 * time.Millisecond})
+	do := restClient(t, openService(t))
+	return func(path string, body any, want int) []byte {
+		t.Helper()
+		method := http.MethodPost
+		if body == nil {
+			method = http.MethodGet
+		}
+		return do(method, path, body, want)
+	}
+}
+
+// restClient starts the REST API on svc and returns a request function. A non-nil body is sent as JSON.
+func restClient(t *testing.T, svc *kanban.Service) func(method, path string, body any, want int) []byte {
+	t.Helper()
+	api, err := httpapi.New(svc, httpapi.Options{PollInterval: 10 * time.Millisecond})
 	if err != nil {
 		t.Fatalf("httpapi.New: %v", err)
 	}
@@ -54,23 +76,26 @@ func restServer(t *testing.T) func(path string, body any, want int) []byte {
 	ts := httptest.NewServer(api)
 	t.Cleanup(ts.Close)
 
-	return func(path string, body any, want int) []byte {
+	return func(method, path string, body any, want int) []byte {
 		t.Helper()
-		var resp *http.Response
-		var err error
-		if body == nil {
-			resp, err = http.Get(ts.URL + path)
-		} else {
+		var r io.Reader
+		if body != nil {
 			data, _ := json.Marshal(body)
-			resp, err = http.Post(ts.URL+path, "application/json", bytes.NewReader(data))
+			r = bytes.NewReader(data)
 		}
+		req, err := http.NewRequestWithContext(t.Context(), method, ts.URL+path, r)
 		if err != nil {
-			t.Fatalf("%s: %v", path, err)
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
 		}
 		defer resp.Body.Close()
 		out, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode != want {
-			t.Fatalf("%s: status %d, body %s", path, resp.StatusCode, out)
+			t.Fatalf("%s %s: status %d, body %s", method, path, resp.StatusCode, out)
 		}
 		return out
 	}
@@ -79,7 +104,13 @@ func restServer(t *testing.T) func(path string, body any, want int) []byte {
 // mcpSession serves the MCP tools on a new database and returns a call function that fails on a tool error.
 func mcpSession(t *testing.T) func(name string, args any) []byte {
 	t.Helper()
-	srv := mcpserver.New(openService(t), "test")
+	return mcpCaller(t, mcpConnect(t, openService(t)))
+}
+
+// mcpConnect serves the MCP tools on svc with opts and returns a connected client session.
+func mcpConnect(t *testing.T, svc *kanban.Service, opts ...mcpserver.Option) *mcp.ClientSession {
+	t.Helper()
+	srv := mcpserver.New(svc, "test", opts...)
 	clientT, serverT := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(t.Context(), serverT, nil)
 	if err != nil {
@@ -91,7 +122,12 @@ func mcpSession(t *testing.T) func(name string, args any) []byte {
 		t.Fatalf("client Connect: %v", err)
 	}
 	t.Cleanup(func() { cs.Close() })
+	return cs
+}
 
+// mcpCaller returns a call function on cs that fails on a tool error.
+func mcpCaller(t *testing.T, cs *mcp.ClientSession) func(name string, args any) []byte {
+	t.Helper()
 	return func(name string, args any) []byte {
 		t.Helper()
 		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
@@ -228,5 +264,239 @@ func TestParityProjectContext(t *testing.T) {
 			b, _ := json.Marshal(rest)
 			t.Fatalf("%s task differs from REST task:\n%s %s\nREST %s", name, name, a, b)
 		}
+	}
+}
+
+// Agent names of the event parity front doors.
+const (
+	eventCLIActor = "worker-cli"
+	eventMCPActor = "worker-mcp"
+)
+
+// eventCase is one change, given in the form of each front door.
+// The REST request is method, path and body, and status is the REST status code. The MCP call is tool and args.
+// cli is nil when the CLI has no command for the change.
+type eventCase struct {
+	name         string
+	want         []kanban.EventName
+	method, path string
+	body         any
+	status       int
+	tool         string
+	args         map[string]any
+	cli          []string
+}
+
+// eventNewTask is the task of the create case, for REST and MCP.
+var eventNewTask = map[string]any{"title": "Write docs", "description": "d", "status": "todo", "assignee": "agent",
+	"project": "Kanban", "labels": []string{"api"}, "links": []string{"PRO-1256"}}
+
+var eventCases = []eventCase{
+	{
+		name: "create task", want: []kanban.EventName{kanban.EventTaskCreated},
+		method: "POST", path: "/api/tasks", status: 201,
+		body: eventNewTask,
+		tool: "create_task",
+		args: eventNewTask,
+		cli:  []string{"task", "add", "Write docs", "-d", "d", "-s", "todo", "-a", "agent", "-p", "Kanban", "-l", "api", "--link", "PRO-1256"},
+	},
+	{
+		name: "update task", want: []kanban.EventName{kanban.EventTaskUpdated},
+		method: "PATCH", path: "/api/tasks/1", body: map[string]any{"title": "Port the lexer", "description": "new", "project": "Other"},
+		tool: "update_task", args: map[string]any{"task": "K-1", "title": "Port the lexer", "description": "new", "project": "Other"},
+	},
+	{
+		name: "assign task", want: []kanban.EventName{kanban.EventTaskAssigned},
+		method: "PATCH", path: "/api/tasks/1", body: map[string]any{"assignee": "user"},
+		tool: "update_task", args: map[string]any{"task": "K-1", "assignee": "user"},
+		cli: []string{"task", "assign", "K-1", "user"},
+	},
+	{
+		name: "move with hand-back", want: []kanban.EventName{kanban.EventTaskMoved, kanban.EventTaskAssigned},
+		method: "POST", path: "/api/tasks/1/move", body: map[string]any{"status": "in_review"},
+		tool: "move_task", args: map[string]any{"task": "K-1", "status": "in_review"},
+		cli: []string{"task", "move", "K-1", "in_review"},
+	},
+	{
+		name: "change labels", want: []kanban.EventName{kanban.EventTaskLabelsChanged},
+		method: "PATCH", path: "/api/tasks/1", body: map[string]any{"labels": []string{"api"}},
+		tool: "update_task", args: map[string]any{"task": "K-1", "labels": []string{"api"}},
+	},
+	{
+		name: "add comment", want: []kanban.EventName{kanban.EventCommentAdded},
+		method: "POST", path: "/api/tasks/1/comments", status: 201, body: map[string]any{"body": "second", "parent_id": 1},
+		tool: "add_comment", args: map[string]any{"task": "K-1", "body": "second", "reply_to": 1},
+	},
+	{
+		name: "edit own comment", want: []kanban.EventName{kanban.EventCommentEdited},
+		method: "PATCH", path: "/api/comments/1", body: map[string]any{"body": "first, edited"},
+		tool: "edit_comment", args: map[string]any{"comment_id": 1, "body": "first, edited"},
+	},
+	{
+		name: "delete own comment", want: []kanban.EventName{kanban.EventCommentDeleted},
+		method: "DELETE", path: "/api/comments/1",
+		tool: "delete_comment", args: map[string]any{"comment_id": 1},
+	},
+	{
+		name: "check item", want: []kanban.EventName{kanban.EventChecklistItemChecked},
+		method: "POST", path: "/api/checklist-items/done", body: map[string]any{"item_ids": []int64{1}, "done": true},
+		tool: "check_items", args: map[string]any{"item_ids": []int64{1}},
+	},
+}
+
+// eventDoor is one front door on its own seeded database. do applies a change through the front door.
+type eventDoor struct {
+	name  string
+	actor kanban.Actor
+	svc   *kanban.Service
+	do    func(c eventCase)
+}
+
+// eventDoors returns REST, MCP and, when the CLI has the change, the CLI, each on its own seeded database.
+func eventDoors(t *testing.T, c eventCase) []eventDoor {
+	t.Helper()
+	restSvc := openService(t)
+	rest := restClient(t, restSvc)
+	mcpSvc := openService(t)
+	call := mcpCaller(t, mcpConnect(t, mcpSvc, mcpserver.WithDefaultActor(eventMCPActor)))
+	doors := []eventDoor{
+		{"REST", kanban.UserActor(), restSvc, func(c eventCase) { rest(c.method, c.path, c.body, cmp.Or(c.status, http.StatusOK)) }},
+		{"MCP", kanban.AgentActor(eventMCPActor), mcpSvc, func(c eventCase) { call(c.tool, c.args) }},
+	}
+	if c.cli != nil {
+		cl := newCLI(t)
+		doors = append(doors, eventDoor{"CLI", kanban.AgentActor(eventCLIActor), openDB(t, cl.db),
+			func(c eventCase) { cl.ok(append([]string{"--as", "agent:" + eventCLIActor}, c.cli...)...) }})
+	}
+	for _, d := range doors {
+		seedEventBoard(t, d.svc, d.actor)
+	}
+	return doors
+}
+
+// seedEventBoard adds two projects, two labels, and task K-1 with a checklist and a comment by actor.
+// The labels exist before each change, so no change creates a label.
+func seedEventBoard(t *testing.T, svc *kanban.Service, actor kanban.Actor) {
+	t.Helper()
+	ctx := t.Context()
+	for _, p := range []string{"Kanban", "Other"} {
+		if _, err := svc.SaveProject(ctx, kanban.ProjectInput{Name: p}); err != nil {
+			t.Fatalf("SaveProject %s: %v", p, err)
+		}
+	}
+	for _, l := range []string{"backend", "api"} {
+		if _, err := svc.SaveLabel(ctx, kanban.LabelInput{Name: l}); err != nil {
+			t.Fatalf("SaveLabel %s: %v", l, err)
+		}
+	}
+	task, err := svc.CreateTask(ctx, kanban.CreateTaskInput{Title: "Port the parser", Description: "old",
+		Status: kanban.InProgress, Assignee: kanban.AuthorAgent, Project: "Kanban", Labels: []string{"backend"},
+		Checklists: []kanban.ChecklistInput{{Title: "Steps", Items: []kanban.ItemInput{{Text: "Write"}, {Text: "Ship"}}}}})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := svc.AddComment(kanban.WithActor(ctx, actor), task.ID, kanban.CommentInput{Body: "first"}); err != nil {
+		t.Fatalf("AddComment: %v", err)
+	}
+}
+
+// eventsAfter returns the events after seq after.
+func eventsAfter(t *testing.T, svc *kanban.Service, after int64) []kanban.Event {
+	t.Helper()
+	res, err := svc.Events(t.Context(), kanban.EventsInput{After: &after, Limit: kanban.MaxEventLimit})
+	if err != nil {
+		t.Fatalf("Events: %v", err)
+	}
+	return res.Events
+}
+
+// parityEvent is the part of an event that must match across front doors.
+type parityEvent struct {
+	Name          kanban.EventName  `json:"name"`
+	Task          *kanban.EventTask `json:"task"`
+	ProjectID     *int64            `json:"project_id"`
+	PrevProjectID *int64            `json:"prev_project_id"`
+	Data          map[string]any    `json:"data"`
+}
+
+// doorEvents applies c through d and returns its events. Each event must have the actor of d.
+// A payload "author" is the kind of the actor, so the function checks it and drops it.
+func doorEvents(t *testing.T, d eventDoor, c eventCase) []parityEvent {
+	t.Helper()
+	_, head, err := d.svc.EventHead(t.Context())
+	if err != nil {
+		t.Fatalf("EventHead: %v", err)
+	}
+	d.do(c)
+	var out []parityEvent
+	for _, e := range eventsAfter(t, d.svc, head) {
+		if e.Actor != d.actor {
+			t.Errorf("%s: %s actor = %+v, want %+v", d.name, e.Name, e.Actor, d.actor)
+		}
+		pe := parityEvent{Name: e.Name, Task: e.Task, ProjectID: e.ProjectID, PrevProjectID: e.PrevProjectID}
+		if err := json.Unmarshal(e.Data, &pe.Data); err != nil {
+			t.Fatalf("%s: decode %s data %s: %v", d.name, e.Name, e.Data, err)
+		}
+		if author, ok := pe.Data["author"]; ok {
+			if author != string(d.actor.Kind) {
+				t.Errorf("%s: %s author = %v, want %s", d.name, e.Name, author, d.actor.Kind)
+			}
+			delete(pe.Data, "author")
+		}
+		out = append(out, pe)
+	}
+	return out
+}
+
+func TestEventParity(t *testing.T) {
+	for _, c := range eventCases {
+		t.Run(c.name, func(t *testing.T) {
+			var rest []parityEvent
+			for i, d := range eventDoors(t, c) {
+				got := doorEvents(t, d, c)
+				if i == 0 {
+					rest = got
+					names := make([]kanban.EventName, len(got))
+					for j, e := range got {
+						names[j] = e.Name
+					}
+					if !slices.Equal(names, c.want) {
+						t.Fatalf("REST events = %v, want %v", names, c.want)
+					}
+					continue
+				}
+				if !reflect.DeepEqual(got, rest) {
+					a, _ := json.Marshal(got)
+					b, _ := json.Marshal(rest)
+					t.Errorf("%s events differ from REST events:\n%s  %s\nREST %s", d.name, d.name, a, b)
+				}
+			}
+		})
+	}
+}
+
+// An agent edits and deletes only its own comments. A refused change emits no event.
+func TestEventParityForeignComment(t *testing.T) {
+	svc := openService(t)
+	seedEventBoard(t, svc, kanban.UserActor())
+	cs := mcpConnect(t, svc, mcpserver.WithDefaultActor(eventMCPActor))
+	_, head, err := svc.EventHead(t.Context())
+	if err != nil {
+		t.Fatalf("EventHead: %v", err)
+	}
+	for _, c := range eventCases {
+		if c.tool != "edit_comment" && c.tool != "delete_comment" {
+			continue
+		}
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: c.tool, Arguments: c.args})
+		if err != nil {
+			t.Fatalf("call %s: %v", c.tool, err)
+		}
+		if !res.IsError {
+			t.Errorf("%s of a user comment by an agent succeeded, want a tool error", c.tool)
+		}
+	}
+	if evs := eventsAfter(t, svc, head); len(evs) != 0 {
+		t.Fatalf("events after refused comment changes = %+v, want none", evs)
 	}
 }
