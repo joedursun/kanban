@@ -23,12 +23,14 @@ var migrations embed.FS
 
 // Service holds all task logic and all SQL. All methods are safe for concurrent use.
 type Service struct {
-	db  *sql.DB
-	now func() time.Time
+	db        *sql.DB
+	now       func() time.Time
+	writeHook func(Actor)
 }
 
 type options struct {
-	now func() time.Time
+	now       func() time.Time
+	writeHook func(Actor)
 }
 
 // Option configures Open.
@@ -37,6 +39,11 @@ type Option func(*options)
 // WithClock sets the time source. The default is time.Now.
 func WithClock(now func() time.Time) Option {
 	return func(o *options) { o.now = now }
+}
+
+// WithWriteHook sets a func that gets the actor of each write transaction before the transaction starts.
+func WithWriteHook(fn func(Actor)) Option {
+	return func(o *options) { o.writeHook = fn }
 }
 
 const pragmas = "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_txlock=immediate"
@@ -65,7 +72,7 @@ func openWith(path string, fsys fs.FS, opts ...Option) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{db: db, now: o.now}
+	s := &Service{db: db, now: o.now, writeHook: o.writeHook}
 	if err := s.migrate(context.Background(), fsys, path); err != nil {
 		db.Close()
 		return nil, err
@@ -274,7 +281,15 @@ func migrationNumber(name string) (int, error) {
 }
 
 // inTx runs fn in one write transaction and commits when fn returns nil.
+// It returns an invalid error before the transaction when the actor of ctx is not valid.
 func (s *Service) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	a := ActorFrom(ctx)
+	if err := a.Validate(); err != nil {
+		return err
+	}
+	if s.writeHook != nil {
+		s.writeHook(a)
+	}
 	return s.runTx(ctx, nil, fn)
 }
 

@@ -279,20 +279,20 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		"Add a comment to a task as the agent. To reply, give `reply_to` with the id of a comment from get_task. A reply to a reply joins the same thread. Use comments for notes to the user, such as progress, questions, or the reason for a change. Call edit_comment or delete_comment to change or remove your own comments. A `[name](/api/attachments/N)` reference in a comment is a file that the user attached.",
 		func(ctx context.Context, in addCommentIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) {
-				return svc.AddComment(ctx, id, kanban.CommentInput{Body: in.Body, ParentID: in.ReplyTo, Author: kanban.AuthorAgent})
+				return svc.AddComment(agentCtx(ctx), id, kanban.CommentInput{Body: in.Body, ParentID: in.ReplyTo})
 			})
 		})
 
 	addTool(srv, "edit_comment", false,
 		"Replace the text of a comment and mark it edited. `comment_id` comes from get_task. You can edit only your own comments, which have `author` agent.",
 		func(ctx context.Context, in editCommentIn) (kanban.Task, error) {
-			return svc.EditComment(ctx, in.CommentID, in.Body, kanban.AuthorAgent)
+			return svc.EditComment(agentCtx(ctx), in.CommentID, in.Body)
 		})
 
 	addTool(srv, "delete_comment", false,
 		"Permanently delete a comment. This cannot be undone. `comment_id` comes from get_task. You can delete only your own comments, which have `author` agent. The delete of a top-level comment also deletes all its replies, including replies by the user.",
 		func(ctx context.Context, in commentRefIn) (kanban.Task, error) {
-			return svc.DeleteComment(ctx, in.CommentID, kanban.AuthorAgent)
+			return svc.DeleteComment(agentCtx(ctx), in.CommentID)
 		})
 
 	addTool(srv, "list_projects_and_labels", true,
@@ -351,4 +351,9 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		func(ctx context.Context, in saveEntityIn) (kanban.Label, error) {
 			return svc.SaveLabel(ctx, kanban.LabelInput{ID: in.ID, Name: in.Name, Color: in.Color})
 		})
+}
+
+// agentCtx sets the default agent as the actor of an MCP write.
+func agentCtx(ctx context.Context) context.Context {
+	return kanban.WithActor(ctx, kanban.AgentActor(kanban.DefaultAgentName))
 }

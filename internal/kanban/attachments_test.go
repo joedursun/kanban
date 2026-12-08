@@ -215,11 +215,11 @@ func TestDeleteCommentKeepsAttachments(t *testing.T) {
 	ref := fmt.Sprintf("![a.png](%s)", a.URL)
 
 	id := addComment(t, s, task.ID, kanban.CommentInput{Body: "see " + ref})
-	if _, err := s.EditComment(t.Context(), id, "no file", kanban.AuthorUser); err != nil {
+	if _, err := s.EditComment(t.Context(), id, "no file"); err != nil {
 		t.Fatalf("EditComment: %v", err)
 	}
 	wantAttachment(t, s, a, pngData)
-	if _, err := s.DeleteComment(t.Context(), id, kanban.AuthorUser); err != nil {
+	if _, err := s.DeleteComment(t.Context(), id); err != nil {
 		t.Fatalf("DeleteComment: %v", err)
 	}
 	wantAttachment(t, s, a, pngData)

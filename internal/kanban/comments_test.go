@@ -84,15 +84,21 @@ func TestAddComment(t *testing.T) {
 func TestCommentAuthor(t *testing.T) {
 	s := newService(t)
 	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "x"})
-	got := mustComment(t, s, task.ID, kanban.CommentInput{Body: "from agent", Author: kanban.AuthorAgent})
-	if got.Comments[0].Author != kanban.AuthorAgent {
-		t.Fatalf("author = %q, want agent", got.Comments[0].Author)
+	agentCtx := kanban.WithActor(t.Context(), kanban.AgentActor("worker-1"))
+	got, err := s.AddComment(agentCtx, task.ID, kanban.CommentInput{Body: "from agent"})
+	if err != nil || got.Comments[0].Author != kanban.AuthorAgent {
+		t.Fatalf("agent comment = %+v, %v, want author agent", got.Comments, err)
+	}
+	userCtx := kanban.WithActor(t.Context(), kanban.UserActor())
+	got, err = s.AddComment(userCtx, task.ID, kanban.CommentInput{Body: "from user", ParentID: got.Comments[0].ID})
+	if err != nil || got.Comments[0].Replies[0].Author != kanban.AuthorUser {
+		t.Fatalf("user comment = %+v, %v, want author user", got.Comments, err)
 	}
 
-	_, err := s.AddComment(t.Context(), task.ID, kanban.CommentInput{Body: "x", Author: "bot"})
-	wantInvalidField(t, err, "author")
-	if n := mustGet(t, s, task.ID).CommentCount; n != 1 {
-		t.Fatalf("comment count after a failed add = %d, want 1", n)
+	_, err = s.AddComment(kanban.WithActor(t.Context(), kanban.Actor{Kind: "bot", Name: "bot"}), task.ID, kanban.CommentInput{Body: "x"})
+	wantInvalidField(t, err, "actor")
+	if n := mustGet(t, s, task.ID).CommentCount; n != 2 {
+		t.Fatalf("comment count after a failed add = %d, want 2", n)
 	}
 }
 
@@ -105,7 +111,7 @@ func TestCommentEmptyBody(t *testing.T) {
 	}
 	id := addComment(t, s, task.ID, kanban.CommentInput{Body: "keep"})
 	for _, body := range []string{"", " \t\n "} {
-		_, err := s.EditComment(t.Context(), id, body, kanban.AuthorUser)
+		_, err := s.EditComment(t.Context(), id, body)
 		wantInvalidField(t, err, "body")
 	}
 	got := mustGet(t, s, task.ID)
@@ -174,12 +180,17 @@ func TestReplyParentErrors(t *testing.T) {
 func TestEditComment(t *testing.T) {
 	s, clk := newClockService(t)
 	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "x"})
-	top := addComment(t, s, task.ID, kanban.CommentInput{Body: "old", Author: kanban.AuthorAgent})
+	agent := kanban.WithActor(t.Context(), kanban.AgentActor(kanban.DefaultAgentName))
+	commented, err := s.AddComment(agent, task.ID, kanban.CommentInput{Body: "old"})
+	if err != nil {
+		t.Fatalf("AddComment: %v", err)
+	}
+	top := newestComment(t, commented)
 	reply := addComment(t, s, task.ID, kanban.CommentInput{Body: "reply", ParentID: top})
 	created := clk.Now()
 	clk.Advance(time.Hour)
 
-	got, err := s.EditComment(t.Context(), top, "  new  ", kanban.AuthorUser)
+	got, err := s.EditComment(t.Context(), top, "  new  ")
 	if err != nil {
 		t.Fatalf("EditComment: %v", err)
 	}
@@ -192,7 +203,7 @@ func TestEditComment(t *testing.T) {
 	}
 
 	// A reply can be edited too.
-	got, err = s.EditComment(t.Context(), reply, "reply 2", kanban.AuthorUser)
+	got, err = s.EditComment(t.Context(), reply, "reply 2")
 	if err != nil {
 		t.Fatalf("EditComment reply: %v", err)
 	}
@@ -200,7 +211,7 @@ func TestEditComment(t *testing.T) {
 		t.Fatalf("reply = %+v", r)
 	}
 
-	_, err = s.EditComment(t.Context(), 999, "x", kanban.AuthorUser)
+	_, err = s.EditComment(t.Context(), 999, "x")
 	wantCode(t, err, kanban.CodeNotFound)
 }
 
@@ -212,7 +223,7 @@ func TestDeleteComment(t *testing.T) {
 	r2 := addComment(t, s, task.ID, kanban.CommentInput{Body: "r2", ParentID: top})
 	keep := addComment(t, s, task.ID, kanban.CommentInput{Body: "keep"})
 
-	got, err := s.DeleteComment(t.Context(), r1, kanban.AuthorUser)
+	got, err := s.DeleteComment(t.Context(), r1)
 	if err != nil {
 		t.Fatalf("DeleteComment reply: %v", err)
 	}
@@ -223,7 +234,7 @@ func TestDeleteComment(t *testing.T) {
 	}
 
 	// Deleting a top-level comment deletes its replies.
-	got, err = s.DeleteComment(t.Context(), top, kanban.AuthorUser)
+	got, err = s.DeleteComment(t.Context(), top)
 	if err != nil {
 		t.Fatalf("DeleteComment top: %v", err)
 	}
@@ -231,24 +242,29 @@ func TestDeleteComment(t *testing.T) {
 	if got.CommentCount != 1 {
 		t.Fatalf("comment count = %d, want 1", got.CommentCount)
 	}
-	_, err = s.DeleteComment(t.Context(), r2, kanban.AuthorUser)
+	_, err = s.DeleteComment(t.Context(), r2)
 	wantCode(t, err, kanban.CodeNotFound)
-	_, err = s.DeleteComment(t.Context(), 999, kanban.AuthorUser)
+	_, err = s.DeleteComment(t.Context(), 999)
 	wantCode(t, err, kanban.CodeNotFound)
 }
 
 func TestAgentChangesOnlyOwnComments(t *testing.T) {
 	s := newService(t)
 	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "x"})
-	mine := addComment(t, s, task.ID, kanban.CommentInput{Body: "mine", Author: kanban.AuthorAgent})
+	agent := kanban.WithActor(t.Context(), kanban.AgentActor(kanban.DefaultAgentName))
+	mine0, err := s.AddComment(agent, task.ID, kanban.CommentInput{Body: "mine"})
+	if err != nil {
+		t.Fatalf("AddComment as agent: %v", err)
+	}
+	mine := newestComment(t, mine0)
 	userReply := addComment(t, s, task.ID, kanban.CommentInput{Body: "user reply", ParentID: mine})
 	user := addComment(t, s, task.ID, kanban.CommentInput{Body: "user"})
 
-	_, err := s.EditComment(t.Context(), user, "x", kanban.AuthorAgent)
+	_, err = s.EditComment(agent, user, "x")
 	wantCode(t, err, kanban.CodeForbidden)
-	_, err = s.DeleteComment(t.Context(), userReply, kanban.AuthorAgent)
+	_, err = s.DeleteComment(agent, userReply)
 	wantCode(t, err, kanban.CodeForbidden)
-	_, err = s.EditComment(t.Context(), 999, "x", kanban.AuthorAgent)
+	_, err = s.EditComment(agent, 999, "x")
 	wantCode(t, err, kanban.CodeNotFound)
 
 	got := mustGet(t, s, task.ID)
@@ -256,7 +272,7 @@ func TestAgentChangesOnlyOwnComments(t *testing.T) {
 		t.Fatalf("comments after denied writes = %+v", got.Comments)
 	}
 
-	got, err = s.EditComment(t.Context(), mine, "mine 2", kanban.AuthorAgent)
+	got, err = s.EditComment(agent, mine, "mine 2")
 	if err != nil {
 		t.Fatalf("EditComment own: %v", err)
 	}
@@ -265,7 +281,7 @@ func TestAgentChangesOnlyOwnComments(t *testing.T) {
 	}
 
 	// The delete of its own top-level comment also deletes the replies of the user.
-	got, err = s.DeleteComment(t.Context(), mine, kanban.AuthorAgent)
+	got, err = s.DeleteComment(agent, mine)
 	if err != nil {
 		t.Fatalf("DeleteComment own: %v", err)
 	}
@@ -290,8 +306,8 @@ func TestCommentWritesTouchTask(t *testing.T) {
 			}
 			return got, err
 		}},
-		{"edit", func() (kanban.Task, error) { return s.EditComment(t.Context(), id, "b", kanban.AuthorUser) }},
-		{"delete", func() (kanban.Task, error) { return s.DeleteComment(t.Context(), id, kanban.AuthorUser) }},
+		{"edit", func() (kanban.Task, error) { return s.EditComment(t.Context(), id, "b") }},
+		{"delete", func() (kanban.Task, error) { return s.DeleteComment(t.Context(), id) }},
 	}
 	for _, step := range steps {
 		clk.Advance(time.Minute)

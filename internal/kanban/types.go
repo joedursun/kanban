@@ -221,7 +221,6 @@ type Thread struct {
 type CommentInput struct {
 	Body     string `json:"body"`
 	ParentID int64  `json:"parent_id,omitempty"`
-	Author   Author `json:"-"` // "" means user
 }
 
 type TaskFilter struct {
