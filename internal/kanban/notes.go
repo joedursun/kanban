@@ -66,8 +66,11 @@ func (s *Service) CreateNote(ctx context.Context, project string, in NoteInput) 
 		if err != nil {
 			return err
 		}
-		n, err = getNote(ctx, tx, id)
-		return err
+		if n, err = getNote(ctx, tx, id); err != nil {
+			return err
+		}
+		tx.emit(EventNoteCreated, onProject(n.ProjectID), notePayload(n))
+		return nil
 	})
 	return n, err
 }
@@ -76,16 +79,30 @@ func (s *Service) CreateNote(ctx context.Context, project string, in NoteInput) 
 func (s *Service) UpdateNote(ctx context.Context, id int64, in NoteInput) (Note, error) {
 	var n Note
 	err := s.inTx(ctx, func(tx *txn) error {
-		var err error
-		if n, err = getNote(ctx, tx, id); err != nil {
+		old, err := getNote(ctx, tx, id)
+		if err != nil {
 			return err
 		}
+		n = old
 		if err := applyNote(ctx, tx, &n, in); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE project_notes SET title = ?, body = ?, pinned = ?, updated_at = ? WHERE id = ?",
 			n.Title, n.Body, n.Pinned, s.stamp(), id); err != nil {
 			return err
+		}
+		changes := payload{}
+		if old.Title != n.Title {
+			changes["title"] = change(old.Title, n.Title)
+		}
+		if old.Body != n.Body {
+			changes["body"] = textChange(old.Body, n.Body)
+		}
+		if old.Pinned != n.Pinned {
+			changes["pinned"] = change(old.Pinned, n.Pinned)
+		}
+		if len(changes) > 0 {
+			tx.emit(EventNoteUpdated, onProject(n.ProjectID), payload{"note_id": id, "changes": changes})
 		}
 		n, err = getNote(ctx, tx, id)
 		return err
@@ -95,17 +112,23 @@ func (s *Service) UpdateNote(ctx context.Context, id int64, in NoteInput) (Note,
 
 func (s *Service) DeleteNote(ctx context.Context, id int64) error {
 	return s.inTx(ctx, func(tx *txn) error {
-		res, err := tx.ExecContext(ctx, "DELETE FROM project_notes WHERE id = ?", id)
+		n, err := getNote(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if n, err := res.RowsAffected(); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM project_notes WHERE id = ?", id); err != nil {
 			return err
-		} else if n == 0 {
-			return notFound("note %d not found", id)
 		}
+		tx.emit(EventNoteDeleted, onProject(n.ProjectID), notePayload(n))
 		return nil
 	})
+}
+
+// notePayload is the snapshot of a note in note.created and note.deleted.
+func notePayload(n Note) payload {
+	p := payload{"note_id": n.ID, "title": n.Title, "pinned": n.Pinned}
+	cutText(p, "body", n.Body)
+	return p
 }
 
 // GetProjectContext returns the project block that GetTask returns for a task of the project.

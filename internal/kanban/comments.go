@@ -95,13 +95,7 @@ func (s *Service) DeleteComment(ctx context.Context, commentID int64) (Task, err
 			return 0, err
 		}
 		// The cascade removes the replies, so read their ids first.
-		replies := []int64{}
-		err = eachRow(ctx, tx, "SELECT id FROM comments WHERE parent_id = ? ORDER BY id", []any{commentID}, func(rows *sql.Rows) error {
-			var id int64
-			err := rows.Scan(&id)
-			replies = append(replies, id)
-			return err
-		})
+		replies, err := queryIDs(ctx, tx, "SELECT id FROM comments WHERE parent_id = ? ORDER BY id", commentID)
 		if err != nil {
 			return 0, err
 		}
