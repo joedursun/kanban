@@ -29,7 +29,7 @@ var taskOrder = " ORDER BY " + statusRank +
 // ListTasks returns task summaries with no checklists, sorted by status order, then position.
 func (s *Service) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	var tasks []Task
-	err := s.readTx(ctx, func(tx *sql.Tx) error {
+	err := s.readTx(ctx, func(tx *txn) error {
 		where, args, err := s.filterSQL(ctx, tx, f)
 		if err != nil {
 			return err
@@ -41,7 +41,7 @@ func (s *Service) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 }
 
 // filterSQL turns a filter into a WHERE expression on tasks t.
-func (s *Service) filterSQL(ctx context.Context, tx *sql.Tx, f TaskFilter) (string, []any, error) {
+func (s *Service) filterSQL(ctx context.Context, tx *txn, f TaskFilter) (string, []any, error) {
 	conds := []string{"1"}
 	var args []any
 	add := func(cond string, a ...any) {
@@ -108,7 +108,7 @@ func (s *Service) filterSQL(ctx context.Context, tx *sql.Tx, f TaskFilter) (stri
 // GetTask returns one task with its checklists, comments and, for a task with a project, the project block.
 func (s *Service) GetTask(ctx context.Context, id int64) (Task, error) {
 	var task Task
-	err := s.readTx(ctx, func(tx *sql.Tx) (err error) {
+	err := s.readTx(ctx, func(tx *txn) (err error) {
 		if task, err = loadTask(ctx, tx, id); err != nil || task.Project == nil {
 			return err
 		}
@@ -119,7 +119,7 @@ func (s *Service) GetTask(ctx context.Context, id int64) (Task, error) {
 }
 
 func (s *Service) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		title, err := checkTitle(in.Title)
 		if err != nil {
 			return 0, err
@@ -169,7 +169,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, pos, p
 }
 
 func (s *Service) UpdateTask(ctx context.Context, id int64, in UpdateTaskInput) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		if err := s.touch(ctx, tx, id); err != nil {
 			return 0, err
 		}
@@ -223,7 +223,7 @@ func (s *Service) UpdateTask(ctx context.Context, id int64, in UpdateTaskInput) 
 }
 
 func (s *Service) DeleteTask(ctx context.Context, id int64) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	return s.inTx(ctx, func(tx *txn) error {
 		st, pos, _, err := taskPlace(ctx, tx, id)
 		if err != nil {
 			return err
@@ -236,7 +236,7 @@ func (s *Service) DeleteTask(ctx context.Context, id int64) error {
 }
 
 // touch sets updated_at of a task and returns not_found when it does not exist.
-func (s *Service) touch(ctx context.Context, tx *sql.Tx, id int64) error {
+func (s *Service) touch(ctx context.Context, tx *txn, id int64) error {
 	res, err := tx.ExecContext(ctx, "UPDATE tasks SET updated_at = ? WHERE id = ?", s.stamp(), id)
 	if err != nil {
 		return err
@@ -251,7 +251,7 @@ func (s *Service) touch(ctx context.Context, tx *sql.Tx, id int64) error {
 
 // touchOwner reads the task id of row id in table, and sets the task's updated_at.
 // what names the row in the not_found error.
-func (s *Service) touchOwner(ctx context.Context, tx *sql.Tx, table, what string, id int64) (int64, error) {
+func (s *Service) touchOwner(ctx context.Context, tx *txn, table, what string, id int64) (int64, error) {
 	var taskID int64
 	err := tx.QueryRowContext(ctx, "SELECT task_id FROM "+table+" WHERE id = ?", id).Scan(&taskID)
 	if err == sql.ErrNoRows {
@@ -274,7 +274,7 @@ func checkTitle(title string) (string, error) {
 }
 
 // resolveProject returns the project id for a ref, or nil for a ref that means no project.
-func resolveProject(ctx context.Context, tx *sql.Tx, ref string) (any, error) {
+func resolveProject(ctx context.Context, tx *txn, ref string) (any, error) {
 	if ref = strings.TrimSpace(ref); ref == "" || ref == "0" || strings.EqualFold(ref, noneRef) {
 		return nil, nil
 	}
@@ -286,7 +286,7 @@ func resolveProject(ctx context.Context, tx *sql.Tx, ref string) (any, error) {
 }
 
 // loadTask returns one task with its checklists and comments.
-func loadTask(ctx context.Context, tx *sql.Tx, id int64) (Task, error) {
+func loadTask(ctx context.Context, tx *txn, id int64) (Task, error) {
 	tasks, err := queryTasks(ctx, tx, " WHERE t.id = ?", id)
 	if err != nil {
 		return Task{}, err
@@ -303,7 +303,7 @@ func loadTask(ctx context.Context, tx *sql.Tx, id int64) (Task, error) {
 }
 
 // queryTasks runs taskSelect with a suffix and fills labels, links, checklist progress, and comment counts.
-func queryTasks(ctx context.Context, tx *sql.Tx, suffix string, args ...any) ([]Task, error) {
+func queryTasks(ctx context.Context, tx *txn, suffix string, args ...any) ([]Task, error) {
 	rows, err := tx.QueryContext(ctx, taskSelect+suffix, args...)
 	if err != nil {
 		return nil, err
@@ -405,7 +405,7 @@ JOIN checklist_items i ON i.checklist_id = c.id WHERE c.task_id`+in+" GROUP BY c
 }
 
 // eachRow runs query and calls fn for each row.
-func eachRow(ctx context.Context, tx *sql.Tx, query string, args []any, fn func(*sql.Rows) error) error {
+func eachRow(ctx context.Context, tx querier, query string, args []any, fn func(*sql.Rows) error) error {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err

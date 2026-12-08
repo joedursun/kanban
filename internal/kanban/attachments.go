@@ -31,7 +31,7 @@ func (s *Service) AddAttachment(ctx context.Context, taskID int64, name string, 
 		return Attachment{}, invalid("file", "file is larger than %d MB", AttachmentMax>>20)
 	}
 	var a Attachment
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *txn) error {
 		var one int
 		if err := tx.QueryRowContext(ctx, "SELECT 1 FROM tasks WHERE id = ?", taskID).Scan(&one); err == sql.ErrNoRows {
 			return taskNotFound(taskID)
@@ -59,7 +59,7 @@ func (s *Service) AddAttachment(ctx context.Context, taskID int64, name string, 
 func (s *Service) GetAttachment(ctx context.Context, id int64) (Attachment, []byte, error) {
 	a := Attachment{ID: id, URL: attachmentURL(id)}
 	var data []byte
-	err := s.readTx(ctx, func(tx *sql.Tx) error {
+	err := s.readTx(ctx, func(tx *txn) error {
 		var created string
 		err := tx.QueryRowContext(ctx, "SELECT task_id, name, content_type, size, data, created_at FROM attachments WHERE id = ?", id).
 			Scan(&a.TaskID, &a.Name, &a.ContentType, &a.Size, &data, &created)

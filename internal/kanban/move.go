@@ -11,7 +11,7 @@ const setAssignee = "assignee = CASE WHEN ? THEN ? ELSE assignee END"
 
 // MoveTask changes the status of a task, its position in the column, or both.
 func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		if in.BeforeID != nil && in.AfterID != nil {
 			return 0, invalid("", "give at most one of before_id and after_id")
 		}
@@ -81,7 +81,7 @@ func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, e
 }
 
 // taskPlace returns the status, the position, and completed_at of a task.
-func taskPlace(ctx context.Context, tx *sql.Tx, id int64) (Status, int, sql.NullString, error) {
+func taskPlace(ctx context.Context, tx *txn, id int64) (Status, int, sql.NullString, error) {
 	var st Status
 	var pos int
 	var completed sql.NullString
@@ -93,7 +93,7 @@ func taskPlace(ctx context.Context, tx *sql.Tx, id int64) (Status, int, sql.Null
 }
 
 // closeGap shifts up the tasks below pos in a column. Done has no manual order.
-func closeGap(ctx context.Context, tx *sql.Tx, st Status, pos int) error {
+func closeGap(ctx context.Context, tx *txn, st Status, pos int) error {
 	if st == Done {
 		return nil
 	}

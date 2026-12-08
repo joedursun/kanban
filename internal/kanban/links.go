@@ -2,7 +2,6 @@ package kanban
 
 import (
 	"context"
-	"database/sql"
 	"net/url"
 	"regexp"
 	"strings"
@@ -36,7 +35,7 @@ func ParseLink(s string) (Link, error) {
 }
 
 // setTaskLinks replaces the links of a task.
-func setTaskLinks(ctx context.Context, tx *sql.Tx, taskID int64, inputs []string) error {
+func setTaskLinks(ctx context.Context, tx *txn, taskID int64, inputs []string) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM task_links WHERE task_id = ?", taskID); err != nil {
 		return err
 	}

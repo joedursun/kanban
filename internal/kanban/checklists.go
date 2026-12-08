@@ -7,7 +7,7 @@ import (
 )
 
 func (s *Service) CreateChecklist(ctx context.Context, taskID int64, in ChecklistInput) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		if err := s.touch(ctx, tx, taskID); err != nil {
 			return 0, err
 		}
@@ -18,7 +18,7 @@ func (s *Service) CreateChecklist(ctx context.Context, taskID int64, in Checklis
 // SaveChecklist changes the title, the ordered flag, and the item list of a checklist.
 // A nil field keeps the stored value.
 func (s *Service) SaveChecklist(ctx context.Context, checklistID int64, in ChecklistUpdate) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		taskID, err := s.touchOwner(ctx, tx, "checklists", "checklist", checklistID)
 		if err != nil {
 			return 0, err
@@ -35,7 +35,7 @@ func (s *Service) SaveChecklist(ctx context.Context, checklistID int64, in Check
 }
 
 // replaceItems makes items the item list of a checklist. Existing items that items leaves out are deleted.
-func replaceItems(ctx context.Context, tx *sql.Tx, checklistID int64, items []ItemInput) error {
+func replaceItems(ctx context.Context, tx *txn, checklistID int64, items []ItemInput) error {
 	existing := map[int64]bool{}
 	if err := eachRow(ctx, tx, "SELECT id FROM checklist_items WHERE checklist_id = ?", []any{checklistID}, func(rows *sql.Rows) error {
 		var id int64
@@ -69,7 +69,7 @@ func replaceItems(ctx context.Context, tx *sql.Tx, checklistID int64, items []It
 }
 
 func (s *Service) DeleteChecklist(ctx context.Context, checklistID int64) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		taskID, err := s.touchOwner(ctx, tx, "checklists", "checklist", checklistID)
 		if err != nil {
 			return 0, err
@@ -82,7 +82,7 @@ func (s *Service) DeleteChecklist(ctx context.Context, checklistID int64) (Task,
 // SetItemsDone is the only path that changes the done flag of an item.
 // It applies the ids in order, and one failure rolls back all of them.
 func (s *Service) SetItemsDone(ctx context.Context, itemIDs []int64, done bool) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		if len(itemIDs) == 0 {
 			return 0, invalid("item_ids", "item_ids is empty")
 		}
@@ -125,7 +125,7 @@ AND position < (SELECT position FROM checklist_items WHERE id = ?) ORDER BY posi
 	})
 }
 
-func (s *Service) insertChecklist(ctx context.Context, tx *sql.Tx, taskID int64, in ChecklistInput) error {
+func (s *Service) insertChecklist(ctx context.Context, tx *txn, taskID int64, in ChecklistInput) error {
 	res, err := tx.ExecContext(ctx, "INSERT INTO checklists (task_id, title, ordered, created_at) VALUES (?, ?, ?, ?)",
 		taskID, in.Title, in.Ordered, s.stamp())
 	if err != nil {
@@ -143,7 +143,7 @@ func (s *Service) insertChecklist(ctx context.Context, tx *sql.Tx, taskID int64,
 }
 
 // saveItems updates the text and position of items with an id and inserts items with no id, in array order.
-func saveItems(ctx context.Context, tx *sql.Tx, checklistID int64, items []ItemInput) error {
+func saveItems(ctx context.Context, tx *txn, checklistID int64, items []ItemInput) error {
 	for pos, it := range items {
 		text := strings.TrimSpace(it.Text)
 		if text == "" {
@@ -163,7 +163,7 @@ func saveItems(ctx context.Context, tx *sql.Tx, checklistID int64, items []ItemI
 }
 
 // loadChecklists returns the checklists of a task in creation order, with blocked and next_item_id computed.
-func loadChecklists(ctx context.Context, tx *sql.Tx, taskID int64) ([]Checklist, error) {
+func loadChecklists(ctx context.Context, tx *txn, taskID int64) ([]Checklist, error) {
 	out := []Checklist{}
 	err := eachRow(ctx, tx, `SELECT c.id, c.title, c.ordered, i.id, i.text, i.done FROM checklists c
 LEFT JOIN checklist_items i ON i.checklist_id = c.id WHERE c.task_id = ? ORDER BY c.id, i.position`, []any{taskID},

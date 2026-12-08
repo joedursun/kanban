@@ -9,7 +9,7 @@ import (
 
 // AddComment adds a comment to a task. The author is the kind of the context actor. A reply to a reply joins the thread of its parent.
 func (s *Service) AddComment(ctx context.Context, taskID int64, in CommentInput) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		if err := s.touch(ctx, tx, taskID); err != nil {
 			return 0, err
 		}
@@ -41,7 +41,7 @@ func (s *Service) AddComment(ctx context.Context, taskID int64, in CommentInput)
 
 // EditComment changes the body of a comment and sets edited_at. The agent can edit only its own comments.
 func (s *Service) EditComment(ctx context.Context, commentID int64, body string) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		taskID, err := s.touchComment(ctx, tx, commentID)
 		if err != nil {
 			return 0, err
@@ -57,7 +57,7 @@ func (s *Service) EditComment(ctx context.Context, commentID int64, body string)
 // DeleteComment deletes a comment. The delete of a top-level comment also deletes its replies.
 // The agent can delete only its own comments.
 func (s *Service) DeleteComment(ctx context.Context, commentID int64) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		taskID, err := s.touchComment(ctx, tx, commentID)
 		if err != nil {
 			return 0, err
@@ -69,7 +69,7 @@ func (s *Service) DeleteComment(ctx context.Context, commentID int64) (Task, err
 
 // touchComment touches the task of a comment and returns the task id.
 // It returns a forbidden error when the actor is the agent and the comment is not by the agent.
-func (s *Service) touchComment(ctx context.Context, tx *sql.Tx, commentID int64) (int64, error) {
+func (s *Service) touchComment(ctx context.Context, tx *txn, commentID int64) (int64, error) {
 	var taskID int64
 	var author Author
 	err := tx.QueryRowContext(ctx, "SELECT task_id, author FROM comments WHERE id = ?", commentID).Scan(&taskID, &author)
@@ -94,7 +94,7 @@ func checkBody(body string) (string, error) {
 }
 
 // loadComments returns the threads of a task, oldest first.
-func loadComments(ctx context.Context, tx *sql.Tx, taskID int64) ([]Thread, error) {
+func loadComments(ctx context.Context, tx *txn, taskID int64) ([]Thread, error) {
 	out := []Thread{}
 	index := map[int64]int{}
 	err := eachRow(ctx, tx, "SELECT id, parent_id, author, body, created_at, edited_at FROM comments WHERE task_id = ? ORDER BY id",

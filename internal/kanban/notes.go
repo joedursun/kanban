@@ -19,7 +19,7 @@ const noteOrder = " ORDER BY pinned DESC, id"
 // the words come first. See matchNotes for the match rules. The slice is never nil.
 func (s *Service) ListNotes(ctx context.Context, project string, f NoteFilter) ([]Note, error) {
 	var out []Note
-	err := s.readTx(ctx, func(tx *sql.Tx) error {
+	err := s.readTx(ctx, func(tx *txn) error {
 		p, err := findNoteProject(ctx, tx, project)
 		if err != nil {
 			return err
@@ -47,7 +47,7 @@ func (s *Service) ListNotes(ctx context.Context, project string, f NoteFilter) (
 
 func (s *Service) CreateNote(ctx context.Context, project string, in NoteInput) (Note, error) {
 	var n Note
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *txn) error {
 		p, err := findNoteProject(ctx, tx, project)
 		if err != nil {
 			return err
@@ -75,7 +75,7 @@ func (s *Service) CreateNote(ctx context.Context, project string, in NoteInput) 
 // UpdateNote changes a note. Nil fields keep the stored value.
 func (s *Service) UpdateNote(ctx context.Context, id int64, in NoteInput) (Note, error) {
 	var n Note
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *txn) error {
 		var err error
 		if n, err = getNote(ctx, tx, id); err != nil {
 			return err
@@ -94,7 +94,7 @@ func (s *Service) UpdateNote(ctx context.Context, id int64, in NoteInput) (Note,
 }
 
 func (s *Service) DeleteNote(ctx context.Context, id int64) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	return s.inTx(ctx, func(tx *txn) error {
 		res, err := tx.ExecContext(ctx, "DELETE FROM project_notes WHERE id = ?", id)
 		if err != nil {
 			return err
@@ -111,7 +111,7 @@ func (s *Service) DeleteNote(ctx context.Context, id int64) error {
 // GetProjectContext returns the project block that GetTask returns for a task of the project.
 func (s *Service) GetProjectContext(ctx context.Context, project string) (ProjectContext, error) {
 	var pc *ProjectContext
-	err := s.readTx(ctx, func(tx *sql.Tx) error {
+	err := s.readTx(ctx, func(tx *txn) error {
 		p, err := findNoteProject(ctx, tx, project)
 		if err != nil {
 			return err
@@ -126,7 +126,7 @@ func (s *Service) GetProjectContext(ctx context.Context, project string) (Projec
 }
 
 // findNoteProject resolves a project name or id. An empty ref is invalid. It does not mean "no project".
-func findNoteProject(ctx context.Context, tx *sql.Tx, ref string) (entity, error) {
+func findNoteProject(ctx context.Context, tx *txn, ref string) (entity, error) {
 	if ref = strings.TrimSpace(ref); ref == "" {
 		return entity{}, invalid("project", "project is empty")
 	}
@@ -134,7 +134,7 @@ func findNoteProject(ctx context.Context, tx *sql.Tx, ref string) (entity, error
 }
 
 // applyNote checks the fields of in and sets them on n. A note with id 0 must get a title.
-func applyNote(ctx context.Context, tx *sql.Tx, n *Note, in NoteInput) error {
+func applyNote(ctx context.Context, tx *txn, n *Note, in NoteInput) error {
 	if in.Title != nil || n.ID == 0 {
 		var title string
 		if in.Title != nil {
@@ -179,7 +179,7 @@ func checkLength(field, v string, limit int, hint string) error {
 }
 
 // checkPinnedLimit returns a conflict when the project has PinnedNotesMax or more pinned notes.
-func checkPinnedLimit(ctx context.Context, tx *sql.Tx, projectID int64) error {
+func checkPinnedLimit(ctx context.Context, tx *txn, projectID int64) error {
 	var n int
 	var name string
 	if err := tx.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM project_notes WHERE project_id = p.id AND pinned = 1), p.name FROM projects p WHERE p.id = ?",
@@ -192,7 +192,7 @@ func checkPinnedLimit(ctx context.Context, tx *sql.Tx, projectID int64) error {
 	return nil
 }
 
-func getNote(ctx context.Context, tx *sql.Tx, id int64) (Note, error) {
+func getNote(ctx context.Context, tx *txn, id int64) (Note, error) {
 	notes, err := loadNotes(ctx, tx, "WHERE id = ?", id)
 	if err != nil {
 		return Note{}, err
@@ -204,7 +204,7 @@ func getNote(ctx context.Context, tx *sql.Tx, id int64) (Note, error) {
 }
 
 // loadNotes returns the notes that match where, in standard order. The slice is never nil.
-func loadNotes(ctx context.Context, tx *sql.Tx, where string, arg any) ([]Note, error) {
+func loadNotes(ctx context.Context, tx *txn, where string, arg any) ([]Note, error) {
 	out := []Note{}
 	err := eachRow(ctx, tx, noteSelect+where+noteOrder, []any{arg}, func(rows *sql.Rows) error {
 		var n Note
@@ -282,7 +282,7 @@ func matchNotes(notes []Note, query string) []Note {
 }
 
 // loadProjectContext returns the project block of a task.
-func loadProjectContext(ctx context.Context, tx *sql.Tx, projectID int64) (*ProjectContext, error) {
+func loadProjectContext(ctx context.Context, tx *txn, projectID int64) (*ProjectContext, error) {
 	p, ok, err := projectTable.get(ctx, tx, "WHERE e.id = ?", projectID)
 	if err != nil || !ok {
 		return nil, err

@@ -927,7 +927,7 @@ func wantEventTables(t *testing.T, db *sql.DB) string {
 		}
 	}
 	if got := dumpTable(t, db, "events", "*"); len(got.rows) != 0 ||
-		!slices.Equal(got.cols, []string{"seq", "tx_seq", "name", "created_at", "actor_kind", "actor_name", "task_id", "project_id", "prev_project_id", "data"}) {
+		!slices.Equal(got.cols, []string{"seq", "tx_seq", "name", "created_at", "actor_kind", "actor_name", "task_id", "project_id", "prev_project_id", "data", "task_title"}) {
 		t.Fatalf("events cols, rows = %v, %v", got.cols, got.rows)
 	}
 	for _, index := range []string{"events_task", "events_project", "events_prev_project", "events_created"} {
