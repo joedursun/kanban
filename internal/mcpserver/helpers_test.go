@@ -15,9 +15,9 @@ import (
 
 const testVersion = "test-version"
 
-func newService(t *testing.T) *kanban.Service {
+func newService(t *testing.T, opts ...kanban.Option) *kanban.Service {
 	t.Helper()
-	svc, err := kanban.Open(filepath.Join(t.TempDir(), "k.db"))
+	svc, err := kanban.Open(filepath.Join(t.TempDir(), "k.db"), opts...)
 	if err != nil {
 		t.Fatalf("kanban.Open: %v", err)
 	}
@@ -26,9 +26,9 @@ func newService(t *testing.T) *kanban.Service {
 }
 
 // connect starts the MCP server on in-memory transports and returns a client session.
-func connect(t *testing.T, svc *kanban.Service) *mcp.ClientSession {
+func connect(t *testing.T, svc *kanban.Service, opts ...mcpserver.Option) *mcp.ClientSession {
 	t.Helper()
-	srv := mcpserver.New(svc, testVersion)
+	srv := mcpserver.New(svc, testVersion, opts...)
 	if srv == nil {
 		t.Fatal("mcpserver.New returned nil")
 	}

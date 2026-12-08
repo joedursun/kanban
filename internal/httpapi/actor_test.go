@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -46,5 +47,33 @@ func TestRESTActor(t *testing.T) {
 	defer mu.Unlock()
 	if len(actors) != 2 || actors[0] != kanban.UserActor() || actors[1] != kanban.UserActor() {
 		t.Fatalf("store actors = %+v, want two user/user", actors)
+	}
+}
+
+// The user can edit and delete a comment of an agent through REST.
+func TestRESTEditsAgentComment(t *testing.T) {
+	e := newEnv(t)
+	task, err := e.svc.CreateTask(t.Context(), kanban.CreateTaskInput{Title: "x"})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	agentCtx := kanban.WithActor(t.Context(), kanban.AgentActor("worker-1"))
+	for _, body := range []string{"first", "second"} {
+		if task, err = e.svc.AddComment(agentCtx, task.ID, kanban.CommentInput{Body: body}); err != nil {
+			t.Fatalf("AddComment: %v", err)
+		}
+	}
+	first, second := task.Comments[0], task.Comments[1]
+	if first.Author != kanban.AuthorAgent {
+		t.Fatalf("comment author = %q, want agent", first.Author)
+	}
+
+	edited := wantTask(t, e.do(http.MethodPatch, fmt.Sprintf("/api/comments/%d", first.ID), map[string]string{"body": "by the user"}).want(t, http.StatusOK).body, true)
+	if c := edited.Comments[0]; c.Body != "by the user" || c.Author != kanban.AuthorAgent {
+		t.Fatalf("edited comment = %+v", c)
+	}
+	deleted := wantTask(t, e.do(http.MethodDelete, fmt.Sprintf("/api/comments/%d", second.ID), nil).want(t, http.StatusOK).body, true)
+	if len(deleted.Comments) != 1 || deleted.Comments[0].ID != first.ID {
+		t.Fatalf("comments after delete = %+v", deleted.Comments)
 	}
 }

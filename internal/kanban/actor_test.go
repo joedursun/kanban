@@ -64,13 +64,15 @@ func TestParseActor(t *testing.T) {
 		"user":           kanban.UserActor(),
 		"agent":          kanban.AgentActor("agent"),
 		"agent:worker-1": kanban.AgentActor("worker-1"),
+		"worker-1":       kanban.AgentActor("worker-1"),
+		"bot":            kanban.AgentActor("bot"),
 	} {
 		got, err := kanban.ParseActor(in)
 		if err != nil || got != want {
 			t.Errorf("ParseActor(%q) = %+v, %v, want %+v", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"", "bot", "agent:", "agent:user", "agent:Bad", "user:bob", "user:user", "worker-1", "Agent"} {
+	for _, in := range []string{"", "Bot", "agent:", "agent:user", "agent:Bad", "user:bob", "user:user", "bob:worker-1", "Agent"} {
 		_, err := kanban.ParseActor(in)
 		wantInvalidField(t, err, "actor")
 	}

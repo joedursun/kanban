@@ -12,6 +12,9 @@ import (
 	"github.com/joedursun/kanban/internal/mcpserver"
 )
 
+// mcpTransport returns the transport of "kanban mcp". Tests replace it.
+var mcpTransport = func() mcp.Transport { return &mcp.StdioTransport{} }
+
 func (a *app) mcpCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "mcp",
@@ -23,7 +26,7 @@ func (a *app) mcpCmd() *cobra.Command {
 		RunE: a.runService(func(ctx context.Context, svc *kanban.Service, _ []string) error {
 			ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
-			err := mcpserver.New(svc, kanban.Version).Run(ctx, &mcp.StdioTransport{})
+			err := mcpserver.New(svc, kanban.Version).Run(ctx, mcpTransport())
 			if ctx.Err() != nil {
 				return nil
 			}
