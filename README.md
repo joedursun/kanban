@@ -206,6 +206,8 @@ The events by group:
 
 Label events have no task and no project, so only the board scope returns them.
 
+A client that supports MCP resource subscriptions can subscribe to `kanban://events`, `kanban://projects/{id}/events` or `kanban://tasks/{key}/events`. The update notification has no payload, so the client then calls `wait_for_events`.
+
 ### Cursor rules
 
 A cursor is `<epoch>.<seq>`. Treat it as an opaque string.
