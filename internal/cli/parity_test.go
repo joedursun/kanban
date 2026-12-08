@@ -157,15 +157,17 @@ func viaREST(t *testing.T) []byte {
 	}, 201)
 }
 
-func viaMCP(t *testing.T) []byte {
+// viaMCP creates the task over MCP and returns the create_task result and the get_task result.
+func viaMCP(t *testing.T) (created, full []byte) {
 	t.Helper()
 	call := mcpSession(t)
 	call("save_project", map[string]any{"name": parityProject})
-	return call("create_task", map[string]any{
+	created = call("create_task", map[string]any{
 		"title": parityTitle, "description": parityDescription, "status": parityStatus,
 		"project": parityProject, "labels": parityLabels, "links": parityLinks, "assignee": parityAssignee,
 		"assignee_name": parityWorker,
 	})
+	return created, call("get_task", map[string]any{"task": "K-1"})
 }
 
 func viaCLI(t *testing.T) []byte {
@@ -183,13 +185,20 @@ func viaCLI(t *testing.T) []byte {
 	return []byte(c.ok(append(args, "--json")...))
 }
 
-// withoutTimes decodes a task and drops its timestamps and those of its pinned notes.
-func withoutTimes(t *testing.T, name string, data []byte) map[string]any {
+// decodeMap decodes a JSON object.
+func decodeMap(t *testing.T, name string, data []byte) map[string]any {
 	t.Helper()
 	var m map[string]any
 	if err := json.Unmarshal(data, &m); err != nil {
 		t.Fatalf("%s: decode %s: %v", name, data, err)
 	}
+	return m
+}
+
+// withoutTimes decodes a task and drops its timestamps and those of its pinned notes.
+func withoutTimes(t *testing.T, name string, data []byte) map[string]any {
+	t.Helper()
+	m := decodeMap(t, name, data)
 	dropKeys(t, name, m, "created_at", "updated_at", "completed_at")
 	if pc, ok := m["project_context"].(map[string]any); ok {
 		notes, _ := pc["pinned_notes"].([]any)
@@ -211,19 +220,51 @@ func dropKeys(t *testing.T, name string, m map[string]any, keys ...string) {
 	}
 }
 
+// wantSame fails the test when the task of a front door differs from the REST task.
+func wantSame(t *testing.T, name string, got, rest map[string]any) {
+	t.Helper()
+	if !reflect.DeepEqual(got, rest) {
+		a, _ := json.Marshal(got)
+		b, _ := json.Marshal(rest)
+		t.Fatalf("%s task differs from REST task:\n%s %s\nREST %s", name, name, a, b)
+	}
+}
+
+// briefKeys are the task keys of an MCP write result.
+var briefKeys = []string{"id", "key", "title", "status", "assignee", "assignee_name", "position", "checklist_progress", "comment_count"}
+
+// briefOf returns the create_task result that agrees with the REST task m.
+func briefOf(m map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, k := range briefKeys {
+		out[k] = m[k]
+	}
+	checklists := []any{}
+	lists, _ := m["checklists"].([]any)
+	for _, c := range lists {
+		cl := c.(map[string]any)
+		ids := []any{}
+		items, _ := cl["items"].([]any)
+		for _, it := range items {
+			ids = append(ids, it.(map[string]any)["id"])
+		}
+		checklists = append(checklists, map[string]any{"id": cl["id"], "title": cl["title"], "item_ids": ids})
+	}
+	out["checklists"] = checklists
+	return out
+}
+
 func TestParity(t *testing.T) {
 	rest := withoutTimes(t, "REST", viaREST(t))
 	if rest["assignee"] != parityAssignee || rest["assignee_name"] != parityWorker {
 		t.Fatalf("REST task assignee, assignee_name = %v, %v, want %s, %s", rest["assignee"], rest["assignee_name"], parityAssignee, parityWorker)
 	}
-	for name, data := range map[string][]byte{"MCP": viaMCP(t), "CLI": viaCLI(t)} {
-		got := withoutTimes(t, name, data)
-		if !reflect.DeepEqual(got, rest) {
-			a, _ := json.Marshal(got)
-			b, _ := json.Marshal(rest)
-			t.Fatalf("%s task differs from REST task:\n%s %s\nREST %s", name, name, a, b)
-		}
-	}
+	created, full := viaMCP(t)
+	mcpFull := withoutTimes(t, "MCP get_task", full)
+	delete(mcpFull, "project_context")
+	wantSame(t, "MCP get_task", mcpFull, rest)
+	wantSame(t, "CLI", withoutTimes(t, "CLI", viaCLI(t)), rest)
+	wantSame(t, "MCP create_task", decodeMap(t, "MCP create_task", created), briefOf(rest))
 }
 
 // The project block of a task, built through each front door.
@@ -262,12 +303,7 @@ func TestParityProjectContext(t *testing.T) {
 	cliTask := []byte(c.ok("task", "show", "K-1", "--json"))
 
 	for name, data := range map[string][]byte{"MCP": mcpTask, "CLI": cliTask} {
-		got := withoutTimes(t, name, data)
-		if !reflect.DeepEqual(got, rest) {
-			a, _ := json.Marshal(got)
-			b, _ := json.Marshal(rest)
-			t.Fatalf("%s task differs from REST task:\n%s %s\nREST %s", name, name, a, b)
-		}
+		wantSame(t, name, withoutTimes(t, name, data), rest)
 	}
 }
 

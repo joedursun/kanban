@@ -7,18 +7,19 @@ import (
 	"testing"
 
 	"github.com/joedursun/kanban/internal/kanban"
+	"github.com/joedursun/kanban/internal/mcpserver"
 )
 
 func TestCheckBlockedItem(t *testing.T) {
 	svc, cs := newSession(t)
-	task := callTask(t, cs, "create_task", map[string]any{
+	task := callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{
 		"title":      "x",
 		"checklists": []any{map[string]any{"ordered": true, "items": []string{"Merge PR #240", "Deploy"}}},
 	})
-	items := task.Checklists[0].Items
+	items := task.Checklists[0].ItemIDs
 
-	msg := callErr(t, cs, "check_items", map[string]any{"item_ids": []int64{items[1].ID}})
-	want := fmt.Sprintf("item %d is blocked by item %d %q", items[1].ID, items[0].ID, "Merge PR #240")
+	msg := callErr(t, cs, "check_items", map[string]any{"item_ids": []int64{items[1]}})
+	want := fmt.Sprintf("item %d is blocked by item %d %q", items[1], items[0], "Merge PR #240")
 	if !strings.Contains(msg, want) {
 		t.Fatalf("error text = %q, want it to contain %q", msg, want)
 	}
@@ -35,14 +36,14 @@ func TestCheckBlockedItem(t *testing.T) {
 
 func TestToolErrors(t *testing.T) {
 	svc, cs := newSession(t)
-	task := callTask(t, cs, "create_task", map[string]any{"title": "x", "checklists": []any{map[string]any{"items": []string{"a"}}}})
+	task := callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "x", "checklists": []any{map[string]any{"items": []string{"a"}}}})
 	clID := task.Checklists[0].ID
 	withComment, err := svc.AddComment(t.Context(), task.ID, kanban.CommentInput{Body: "by the user"})
 	if err != nil {
 		t.Fatalf("AddComment: %v", err)
 	}
 	userComment := withComment.Comments[0].ID
-	agentComment := callTask(t, cs, "add_comment", map[string]any{"task": task.Key, "body": "by the agent"}).Comments[1].ID
+	agentComment := callAs[mcpserver.CommentResult](t, cs, "add_comment", map[string]any{"task": task.Key, "body": "by the agent"}).CommentID
 	// Kanban has the most pinned notes it can have.
 	if _, err := svc.SaveProject(t.Context(), kanban.ProjectInput{Name: "Kanban"}); err != nil {
 		t.Fatalf("SaveProject: %v", err)

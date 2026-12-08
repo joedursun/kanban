@@ -38,7 +38,7 @@ func TestStreamableHTTP(t *testing.T) {
 		t.Fatalf("tools/list returned %d tools, want %d", n, len(toolNames))
 	}
 
-	task := callTask(t, cs, "create_task", map[string]any{"title": "over http"})
+	task := callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "over http"})
 	got, err := svc.GetTask(t.Context(), task.ID)
 	if err != nil {
 		t.Fatalf("GetTask: %v", err)

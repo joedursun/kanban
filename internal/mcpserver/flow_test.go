@@ -12,7 +12,7 @@ func TestAgentFlow(t *testing.T) {
 	svc, cs := newSession(t)
 	callOK(t, cs, "save_project", map[string]any{"name": "Kanban"})
 
-	created := callTask(t, cs, "create_task", map[string]any{
+	created := callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{
 		"title":   "Roll out the API",
 		"status":  "todo",
 		"project": "Kanban",
@@ -32,7 +32,7 @@ func TestAgentFlow(t *testing.T) {
 	if len(queue.Tasks) != 1 || queue.Tasks[0].Key != ref || queue.Tasks[0].Assignee != kanban.AuthorAgent {
 		t.Fatalf("agent queue = %+v, want %s", queue.Tasks, ref)
 	}
-	started := callTask(t, cs, "move_task", map[string]any{"task": ref, "status": "in_progress"})
+	started := callAs[mcpserver.MoveResult](t, cs, "move_task", map[string]any{"task": ref, "status": "in_progress"})
 	if started.Status != kanban.InProgress || started.Assignee != kanban.AuthorAgent {
 		t.Fatalf("move_task in_progress: status, assignee = %q, %q, want in_progress, agent", started.Status, started.Assignee)
 	}
@@ -49,16 +49,17 @@ func TestAgentFlow(t *testing.T) {
 		t.Fatalf("blocked flags = %+v, want false, true, true", cl.Items)
 	}
 
-	checked := callTask(t, cs, "check_items", map[string]any{"item_ids": []int64{cl.Items[0].ID}})
+	checked := callAs[mcpserver.ChecklistResult](t, cs, "check_items", map[string]any{"item_ids": []int64{cl.Items[0].ID}})
 	next := checked.Checklists[0]
 	if !next.Items[0].Done || next.Items[1].Blocked || !next.Items[2].Blocked ||
 		next.NextItemID == nil || *next.NextItemID != cl.Items[1].ID {
 		t.Fatalf("after check_items: %+v", next)
 	}
 
-	moved := callTask(t, cs, "move_task", map[string]any{"task": ref, "status": "in_review"})
-	if moved.Status != kanban.InReview || moved.Assignee != kanban.AuthorUser {
-		t.Fatalf("move_task in_review: status, assignee = %q, %q, want in_review, user", moved.Status, moved.Assignee)
+	moved := callAs[mcpserver.MoveResult](t, cs, "move_task", map[string]any{"task": ref, "status": "in_review"})
+	if moved.Status != kanban.InReview || moved.Assignee != kanban.AuthorUser || moved.AssigneeName != "" {
+		t.Fatalf("move_task in_review: status, assignee, assignee_name = %q, %q, %q, want in_review, user, empty",
+			moved.Status, moved.Assignee, moved.AssigneeName)
 	}
 	queue = structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{"assignee": "agent"}))
 	if len(queue.Tasks) != 0 {
@@ -88,7 +89,7 @@ func TestAgentFlow(t *testing.T) {
 // and the hand-back clears the name.
 func TestWorkerFlow(t *testing.T) {
 	_, cs := newSession(t)
-	ref := callTask(t, cs, "create_task", map[string]any{"title": "Split the parser", "actor": "coord"}).Key
+	ref := callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "Split the parser", "actor": "coord"}).Key
 	callNamed(t, cs, "update_task", map[string]any{"task": ref, "actor": "coord", "assignee": "agent", "assignee_name": worker}, "agent", worker)
 
 	if got, want := listNamed(t, cs, map[string]any{"assignee_name": worker}), []string{ref + " " + worker}; !slices.Equal(got, want) {

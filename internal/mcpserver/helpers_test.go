@@ -126,6 +126,12 @@ func callTask(t *testing.T, cs *mcp.ClientSession, name string, args any) kanban
 	return structured[kanban.Task](t, callOK(t, cs, name, args))
 }
 
+// callAs calls a tool and decodes its result into T.
+func callAs[T any](t *testing.T, cs *mcp.ClientSession, name string, args any) T {
+	t.Helper()
+	return structured[T](t, callOK(t, cs, name, args))
+}
+
 // mustJSON returns the JSON of v.
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()

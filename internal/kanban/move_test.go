@@ -358,3 +358,44 @@ func TestRandomMovesKeepColumnsDense(t *testing.T) {
 		})
 	}
 }
+
+// wantNeighbors fails the test when the neighbors of id are not above and below. "" means an end of the column.
+func wantNeighbors(t *testing.T, s *kanban.Service, id int64, above, below string) {
+	t.Helper()
+	a, b, err := s.Neighbors(t.Context(), id)
+	if err != nil {
+		t.Fatalf("Neighbors(%d): %v", id, err)
+	}
+	for _, n := range []struct {
+		name string
+		got  *string
+		want string
+	}{{"above", a, above}, {"below", b, below}} {
+		if (n.got == nil) != (n.want == "") || (n.got != nil && *n.got != n.want) {
+			t.Fatalf("Neighbors(%d) %s = %v, want %q (\"\" is nil)", id, n.name, n.got, n.want)
+		}
+	}
+}
+
+func TestNeighbors(t *testing.T) {
+	s, clk := newClockService(t)
+	ts := mustCreateTitles(t, s, kanban.Todo, "a", "b", "c")
+	a, b, c := ts[0].ID, ts[1].ID, ts[2].ID
+	x := mustCreateTitles(t, s, kanban.InProgress, "x")[0].ID
+
+	wantNeighbors(t, s, a, "", kanban.TaskKey(b))
+	wantNeighbors(t, s, b, kanban.TaskKey(a), kanban.TaskKey(c))
+	wantNeighbors(t, s, c, kanban.TaskKey(b), "")
+	wantNeighbors(t, s, x, "", "")
+
+	// Done sorts by completion time, newest first.
+	mustMove(t, s, a, kanban.MoveInput{Status: kanban.Done})
+	clk.Advance(time.Second)
+	mustMove(t, s, c, kanban.MoveInput{Status: kanban.Done})
+	wantNeighbors(t, s, c, "", kanban.TaskKey(a))
+	wantNeighbors(t, s, a, kanban.TaskKey(c), "")
+	wantNeighbors(t, s, b, "", "")
+
+	_, _, err := s.Neighbors(t.Context(), 99)
+	wantCode(t, err, kanban.CodeNotFound)
+}

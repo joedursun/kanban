@@ -12,14 +12,6 @@ import (
 	"github.com/joedursun/kanban/internal/mcpserver"
 )
 
-// wantNoProjectContext fails the test when the structured task has a project_context key.
-func wantNoProjectContext(t *testing.T, name string, res *mcp.CallToolResult) {
-	t.Helper()
-	if _, ok := structured[map[string]any](t, res)["project_context"]; ok {
-		t.Fatalf("%s output has a project_context key", name)
-	}
-}
-
 func listNotes(t *testing.T, cs *mcp.ClientSession, args map[string]any) []int64 {
 	t.Helper()
 	list := structured[mcpserver.NoteList](t, callOK(t, cs, "list_project_notes", args))
@@ -60,9 +52,7 @@ func TestProjectNotes(t *testing.T) {
 		t.Fatalf("save_project_note = %+v and %+v", pinned, other)
 	}
 
-	res := callOK(t, cs, "create_task", map[string]any{"title": "x", "project": "Kanban"})
-	wantNoProjectContext(t, "create_task", res)
-	key := structured[kanban.Task](t, res).Key
+	key := callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "x", "project": "Kanban"}).Key
 
 	pc := callTask(t, cs, "get_task", map[string]any{"task": key}).ProjectContext
 	if pc == nil || pc.Description != desc {

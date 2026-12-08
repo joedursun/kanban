@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/joedursun/kanban/internal/kanban"
+	"github.com/joedursun/kanban/internal/mcpserver"
 )
 
 func TestCommentToolsEmitEvents(t *testing.T) {
@@ -23,8 +24,7 @@ func TestCommentToolsEmitEvents(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	got := callTask(t, cs, "add_comment", map[string]any{"task": task.Key, "body": "mine"})
-	id := got.Comments[0].ID
+	id := callAs[mcpserver.CommentResult](t, cs, "add_comment", map[string]any{"task": task.Key, "body": "mine"}).CommentID
 	callOK(t, cs, "edit_comment", map[string]any{"comment_id": id, "body": "mine 2"})
 	callOK(t, cs, "delete_comment", map[string]any{"comment_id": id})
 

@@ -185,6 +185,39 @@ func hasSentence(desc string, words ...string) bool {
 	})
 }
 
+// resultWords are the words that the last sentence of each write tool description names.
+var resultWords = map[string][]string{
+	"create_task":      {"item_ids"},
+	"update_task":      {"get_task"},
+	"move_task":        {"above", "below"},
+	"save_checklist":   {"next_item_id"},
+	"check_items":      {"next_item_id"},
+	"delete_checklist": {"deleted"},
+	"add_comment":      {"comment_id", "thread_id"},
+	"edit_comment":     {"comment_id", "thread_id"},
+	"delete_comment":   {"deleted"},
+}
+
+// Each write tool that returns a short result tells what the result has.
+func TestWriteToolResultDescriptions(t *testing.T) {
+	_, cs := newSession(t)
+	tools := listTools(t, cs)
+	for name, words := range resultWords {
+		t.Run(name, func(t *testing.T) {
+			desc := tools[name].Description
+			i := strings.LastIndex(desc, "The result has")
+			if i < 0 {
+				t.Fatalf("description has no sentence that starts with %q: %q", "The result has", desc)
+			}
+			for _, w := range words {
+				if !strings.Contains(desc[i:], w) {
+					t.Fatalf("result sentence %q does not name %s", desc[i:], w)
+				}
+			}
+		})
+	}
+}
+
 // requiredInputs lists the required input properties of each tool. All other properties are optional.
 var requiredInputs = map[string][]string{
 	"list_tasks":               nil,
@@ -249,42 +282,46 @@ func TestToolOutputs(t *testing.T) {
 		t.Fatalf("save_label = %+v", label)
 	}
 
-	task := callTask(t, cs, "create_task", map[string]any{"title": "First", "project": "Board", "labels": []string{"backend"}})
-	if task.Key != "K-1" || task.Project == nil || task.Project.Name != "Board" || task.Checklists == nil {
-		t.Fatalf("create_task = %+v", task)
+	created := callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "First", "project": "Board", "labels": []string{"backend"}})
+	if created.Key != "K-1" || created.Checklists == nil || len(created.Checklists) != 0 {
+		t.Fatalf("create_task = %+v, want K-1 with checklists []", created)
 	}
-	callTask(t, cs, "create_task", map[string]any{"title": "Second"})
+	if task := callTask(t, cs, "get_task", map[string]any{"task": created.Key}); task.Project == nil || task.Project.Name != "Board" {
+		t.Fatalf("get_task project = %+v, want Board", task.Project)
+	}
+	callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "Second"})
 
-	task = callTask(t, cs, "update_task", map[string]any{"task": "K-1", "title": "Renamed"})
-	if task.Title != "Renamed" {
-		t.Fatalf("update_task = %+v", task)
+	brief := callAs[mcpserver.TaskBrief](t, cs, "update_task", map[string]any{"task": "K-1", "title": "Renamed"})
+	if brief.Title != "Renamed" {
+		t.Fatalf("update_task = %+v", brief)
 	}
-	task = callTask(t, cs, "move_task", map[string]any{"task": "1", "status": "in_progress"})
-	if task.Status != kanban.InProgress {
-		t.Fatalf("move_task = %+v", task)
+	moved := callAs[mcpserver.MoveResult](t, cs, "move_task", map[string]any{"task": "1", "status": "in_progress"})
+	if moved.Status != kanban.InProgress {
+		t.Fatalf("move_task = %+v", moved)
 	}
-	task = callTask(t, cs, "save_checklist", map[string]any{"task": "K-1", "title": "c", "items": []any{map[string]any{"text": "a"}}})
-	if len(task.Checklists) != 1 {
-		t.Fatalf("save_checklist create = %+v", task.Checklists)
+	wantNeighbors(t, moved, "", "")
+	saved := callAs[mcpserver.ChecklistResult](t, cs, "save_checklist", map[string]any{"task": "K-1", "title": "c", "items": []any{map[string]any{"text": "a"}}})
+	if len(saved.Checklists) != 1 || len(saved.Checklists[0].Items) != 1 {
+		t.Fatalf("save_checklist create = %+v", saved.Checklists)
 	}
-	cl := task.Checklists[0]
-	task = callTask(t, cs, "save_checklist", map[string]any{"checklist_id": cl.ID, "items": []any{
+	cl := saved.Checklists[0]
+	saved = callAs[mcpserver.ChecklistResult](t, cs, "save_checklist", map[string]any{"checklist_id": cl.ID, "items": []any{
 		map[string]any{"id": cl.Items[0].ID, "text": "a"}, map[string]any{"text": "b"},
 	}})
-	if len(task.Checklists[0].Items) != 2 {
-		t.Fatalf("save_checklist edit = %+v", task.Checklists)
+	if len(saved.Checklists[0].Items) != 2 {
+		t.Fatalf("save_checklist edit = %+v", saved.Checklists)
 	}
-	task = callTask(t, cs, "check_items", map[string]any{"item_ids": []int64{cl.Items[0].ID}})
-	if !task.Checklists[0].Items[0].Done {
-		t.Fatalf("check_items = %+v", task.Checklists)
+	saved = callAs[mcpserver.ChecklistResult](t, cs, "check_items", map[string]any{"item_ids": []int64{cl.Items[0].ID}})
+	if !saved.Checklists[0].Items[0].Done {
+		t.Fatalf("check_items = %+v", saved.Checklists)
 	}
-	task = callTask(t, cs, "get_task", map[string]any{"task": "k-1"})
+	task := callTask(t, cs, "get_task", map[string]any{"task": "k-1"})
 	if task.ID != 1 || len(task.Checklists) != 1 {
 		t.Fatalf("get_task = %+v", task)
 	}
-	task = callTask(t, cs, "delete_checklist", map[string]any{"checklist_id": cl.ID})
-	if task.Checklists == nil || len(task.Checklists) != 0 {
-		t.Fatalf("delete_checklist = %+v", task.Checklists)
+	del := callAs[mcpserver.TaskDeleted](t, cs, "delete_checklist", map[string]any{"checklist_id": cl.ID})
+	if want := fmt.Sprintf("checklist %d", cl.ID); del.Deleted != want || del.ChecklistProgress.Total != 0 {
+		t.Fatalf("delete_checklist = %+v, want %q and no items", del, want)
 	}
 
 	list := structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{}))
@@ -297,65 +334,73 @@ func TestToolOutputs(t *testing.T) {
 		t.Fatalf("list_projects_and_labels = %+v", cat)
 	}
 
-	del := structured[mcpserver.Deleted](t, callOK(t, cs, "delete_task", map[string]any{"task": "2"}))
-	if del.Deleted != "K-2" {
-		t.Fatalf("delete_task = %+v, want K-2", del)
+	deleted := structured[mcpserver.Deleted](t, callOK(t, cs, "delete_task", map[string]any{"task": "2"}))
+	if deleted.Deleted != "K-2" {
+		t.Fatalf("delete_task = %+v, want K-2", deleted)
 	}
 }
 
 func TestToolInputSemantics(t *testing.T) {
 	_, cs := newSession(t)
 	callOK(t, cs, "save_project", map[string]any{"name": "Kanban"})
-	task := callTask(t, cs, "create_task", map[string]any{
+	created := callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{
 		"title": "x", "description": "keep", "project": "Kanban", "labels": []string{"a", "b"}, "links": []string{"PRO-1"},
 		"checklists": []any{map[string]any{"title": "c", "ordered": true, "items": []string{"one", "two"}}},
 	})
-	cl := task.Checklists[0]
-	if !cl.Ordered || len(cl.Items) != 2 || cl.Items[0].Text != "one" || !cl.Items[1].Blocked {
-		t.Fatalf("create_task checklist = %+v", cl)
+	if len(created.Checklists) != 1 || created.Checklists[0].Title != "c" || len(created.Checklists[0].ItemIDs) != 2 {
+		t.Fatalf("create_task checklists = %+v", created.Checklists)
+	}
+	items := created.Checklists[0].ItemIDs
+	cl := callTask(t, cs, "get_task", map[string]any{"task": "K-1"}).Checklists[0]
+	if !cl.Ordered || len(cl.Items) != 2 || cl.Items[0].ID != items[0] || cl.Items[0].Text != "one" || !cl.Items[1].Blocked {
+		t.Fatalf("get_task checklist = %+v", cl)
 	}
 
 	// Omitted fields do not change. An empty project clears it. Empty lists clear labels and links.
-	task = callTask(t, cs, "update_task", map[string]any{"task": "K-1", "title": "y"})
-	if task.Description != "keep" || task.Project == nil || len(task.Labels) != 2 || len(task.Links) != 1 {
+	callAs[mcpserver.TaskBrief](t, cs, "update_task", map[string]any{"task": "K-1", "title": "y"})
+	task := callTask(t, cs, "get_task", map[string]any{"task": "K-1"})
+	if task.Title != "y" || task.Description != "keep" || task.Project == nil || len(task.Labels) != 2 || len(task.Links) != 1 {
 		t.Fatalf("update_task changed omitted fields: %+v", task)
 	}
-	task = callTask(t, cs, "update_task", map[string]any{"task": "K-1", "project": "", "labels": []string{}, "links": []string{}})
+	callAs[mcpserver.TaskBrief](t, cs, "update_task", map[string]any{"task": "K-1", "project": "", "labels": []string{}, "links": []string{}})
+	task = callTask(t, cs, "get_task", map[string]any{"task": "K-1"})
 	if task.Project != nil || len(task.Labels) != 0 || len(task.Links) != 0 || task.Description != "keep" {
 		t.Fatalf("update_task clear = %+v", task)
 	}
 
 	// assignee sets the assignee, and an omitted assignee keeps it.
-	task = callTask(t, cs, "update_task", map[string]any{"task": "K-1", "assignee": "agent"})
-	if task.Assignee != kanban.AuthorAgent || task.Status != kanban.Todo {
-		t.Fatalf("update_task assignee = %+v", task)
+	brief := callAs[mcpserver.TaskBrief](t, cs, "update_task", map[string]any{"task": "K-1", "assignee": "agent"})
+	if brief.Assignee != kanban.AuthorAgent || brief.Status != kanban.Todo {
+		t.Fatalf("update_task assignee = %+v", brief)
 	}
-	task = callTask(t, cs, "update_task", map[string]any{"task": "K-1", "title": "z"})
-	if task.Assignee != kanban.AuthorAgent {
-		t.Fatalf("update_task with no assignee changed it to %q", task.Assignee)
+	brief = callAs[mcpserver.TaskBrief](t, cs, "update_task", map[string]any{"task": "K-1", "title": "z"})
+	if brief.Assignee != kanban.AuthorAgent {
+		t.Fatalf("update_task with no assignee changed it to %q", brief.Assignee)
 	}
 
 	// check_items: done defaults to true, and done false unchecks.
-	task = callTask(t, cs, "check_items", map[string]any{"item_ids": []int64{cl.Items[0].ID}})
-	if !task.Checklists[0].Items[0].Done {
+	checked := callAs[mcpserver.ChecklistResult](t, cs, "check_items", map[string]any{"item_ids": []int64{items[0]}})
+	if !checked.Checklists[0].Items[0].Done {
 		t.Fatal("check_items with no done did not mark the item done")
 	}
-	task = callTask(t, cs, "check_items", map[string]any{"item_ids": []int64{cl.Items[0].ID}, "done": false})
-	if task.Checklists[0].Items[0].Done {
+	checked = callAs[mcpserver.ChecklistResult](t, cs, "check_items", map[string]any{"item_ids": []int64{items[0]}, "done": false})
+	if checked.Checklists[0].Items[0].Done {
 		t.Fatal("check_items with done false did not uncheck the item")
 	}
 
 	// move_task: before and after are task keys, and no status keeps the status.
-	callTask(t, cs, "create_task", map[string]any{"title": "second"})
-	callTask(t, cs, "create_task", map[string]any{"title": "third"})
-	task = callTask(t, cs, "move_task", map[string]any{"task": "K-3", "before": "K-1"})
-	if task.Status != kanban.Todo || task.Position != 0 {
-		t.Fatalf("move_task before = %+v", task)
+	callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "second"})
+	callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "third"})
+	moved := callAs[mcpserver.MoveResult](t, cs, "move_task", map[string]any{"task": "K-3", "before": "K-1"})
+	if moved.Status != kanban.Todo || moved.Position != 0 {
+		t.Fatalf("move_task before = %+v", moved)
 	}
-	task = callTask(t, cs, "move_task", map[string]any{"task": "3", "after": "k-2"})
-	if task.Position != 2 {
-		t.Fatalf("move_task after: position = %d, want 2", task.Position)
+	wantNeighbors(t, moved, "", "K-1")
+	moved = callAs[mcpserver.MoveResult](t, cs, "move_task", map[string]any{"task": "3", "after": "k-2"})
+	if moved.Position != 2 {
+		t.Fatalf("move_task after: position = %d, want 2", moved.Position)
 	}
+	wantNeighbors(t, moved, "K-2", "")
 
 	list := structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{"status": []string{"todo"}, "query": "second"}))
 	if len(list.Tasks) != 1 || list.Tasks[0].Key != "K-2" {
@@ -363,7 +408,7 @@ func TestToolInputSemantics(t *testing.T) {
 	}
 
 	// create_task takes an assignee, and list_tasks filters by it.
-	callTask(t, cs, "create_task", map[string]any{"title": "fourth", "assignee": "agent"})
+	callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "fourth", "assignee": "agent"})
 	list = structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{"assignee": "agent"}))
 	if len(list.Tasks) != 2 || list.Tasks[0].Key != "K-1" || list.Tasks[1].Key != "K-4" {
 		t.Fatalf("list_tasks assignee agent = %+v, want K-1, K-4", list.Tasks)
@@ -448,27 +493,38 @@ func TestAssigneeNameInputs(t *testing.T) {
 // save_checklist on an existing checklist keeps the fields that the call leaves out.
 func TestSaveChecklistEditKeepsOmittedFields(t *testing.T) {
 	_, cs := newSession(t)
-	task := callTask(t, cs, "create_task", map[string]any{"title": "x",
+	created := callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "x",
 		"checklists": []any{map[string]any{"title": "steps", "ordered": true, "items": []string{"one", "two"}}}})
-	cl := task.Checklists[0]
+	clID, ids := created.Checklists[0].ID, created.Checklists[0].ItemIDs
 
-	task = callTask(t, cs, "save_checklist", map[string]any{"checklist_id": cl.ID, "items": []any{
-		map[string]any{"id": cl.Items[0].ID, "text": "one"}, map[string]any{"id": cl.Items[1].ID, "text": "two"}, map[string]any{"text": "three"},
+	saved := callAs[mcpserver.ChecklistResult](t, cs, "save_checklist", map[string]any{"checklist_id": clID, "items": []any{
+		map[string]any{"id": ids[0], "text": "one"}, map[string]any{"id": ids[1], "text": "two"}, map[string]any{"text": "three"},
 	}})
-	got := task.Checklists[0]
-	if got.Title != "steps" || !got.Ordered || len(got.Items) != 3 {
+	if len(saved.Checklists) != 1 {
+		t.Fatalf("save_checklist edit checklists = %+v, want only the saved checklist", saved.Checklists)
+	}
+	got := saved.Checklists[0]
+	if got.ID != clID || got.Title != "steps" || !got.Ordered || len(got.Items) != 3 {
 		t.Fatalf("save_checklist with items only = %+v, want title and ordered kept", got)
 	}
 	for _, args := range []map[string]any{
-		{"checklist_id": cl.ID, "title": "renamed"},
-		{"checklist_id": cl.ID, "title": "renamed", "items": nil},
+		{"checklist_id": clID, "title": "renamed"},
+		{"checklist_id": clID, "title": "renamed", "items": nil},
 	} {
-		got = callTask(t, cs, "save_checklist", args).Checklists[0]
+		got = callAs[mcpserver.ChecklistResult](t, cs, "save_checklist", args).Checklists[0]
 		if got.Title != "renamed" || !got.Ordered || len(got.Items) != 3 {
 			t.Fatalf("save_checklist(%v) = %+v, want items and ordered kept", args, got)
 		}
 	}
-	got = callTask(t, cs, "save_checklist", map[string]any{"checklist_id": cl.ID, "items": []any{}}).Checklists[0]
+	stored := callTask(t, cs, "get_task", map[string]any{"task": "K-1"}).Checklists[0]
+	var texts []string
+	for _, it := range stored.Items {
+		texts = append(texts, it.Text)
+	}
+	if want := []string{"one", "two", "three"}; !slices.Equal(texts, want) {
+		t.Fatalf("get_task item texts = %q, want %q", texts, want)
+	}
+	got = callAs[mcpserver.ChecklistResult](t, cs, "save_checklist", map[string]any{"checklist_id": clID, "items": []any{}}).Checklists[0]
 	if len(got.Items) != 0 || !got.Ordered {
 		t.Fatalf("save_checklist with empty items = %+v, want no items", got)
 	}
@@ -477,38 +533,41 @@ func TestSaveChecklistEditKeepsOmittedFields(t *testing.T) {
 		t.Fatalf("save_checklist description does not say what an omission keeps: %q", desc)
 	}
 
-	// On create, items are optional.
-	task = callTask(t, cs, "save_checklist", map[string]any{"task": "K-1"})
-	if len(task.Checklists) != 2 || task.Checklists[1].Ordered || len(task.Checklists[1].Items) != 0 {
-		t.Fatalf("save_checklist create with no fields = %+v", task.Checklists)
+	// On create, items are optional. The result has only the new checklist.
+	saved = callAs[mcpserver.ChecklistResult](t, cs, "save_checklist", map[string]any{"task": "K-1"})
+	if len(saved.Checklists) != 1 || saved.Checklists[0].ID == clID || saved.Checklists[0].Ordered || len(saved.Checklists[0].Items) != 0 {
+		t.Fatalf("save_checklist create with no fields = %+v", saved.Checklists)
+	}
+	if n := len(callTask(t, cs, "get_task", map[string]any{"task": "K-1"}).Checklists); n != 2 {
+		t.Fatalf("get_task has %d checklists, want 2", n)
 	}
 }
 
 // add_comment writes as the agent. get_task returns the comments.
 func TestAddComment(t *testing.T) {
 	_, cs := newSession(t)
-	callTask(t, cs, "create_task", map[string]any{"title": "x"})
+	callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "x"})
 
-	task := callTask(t, cs, "add_comment", map[string]any{"task": "K-1", "body": "  from the agent  "})
-	if len(task.Comments) != 1 || task.CommentCount != 1 {
-		t.Fatalf("add_comment comments, count = %+v, %d", task.Comments, task.CommentCount)
+	added := callAs[mcpserver.CommentResult](t, cs, "add_comment", map[string]any{"task": "K-1", "body": "  from the agent  "})
+	if added.ThreadID != added.CommentID || added.CommentCount != 1 {
+		t.Fatalf("add_comment = %+v, want thread_id = comment_id and count 1", added)
 	}
-	top := task.Comments[0]
-	if top.Author != kanban.AuthorAgent || top.Body != "from the agent" || top.Replies == nil {
-		t.Fatalf("add_comment comment = %+v, want author agent", top)
-	}
+	top := added.CommentID
 
-	task = callTask(t, cs, "add_comment", map[string]any{"task": "1", "body": "a reply", "reply_to": top.ID})
-	if len(task.Comments) != 1 || len(task.Comments[0].Replies) != 1 {
-		t.Fatalf("add_comment reply_to = %+v", task.Comments)
-	}
-	if r := task.Comments[0].Replies[0]; r.Author != kanban.AuthorAgent || r.Body != "a reply" {
-		t.Fatalf("reply = %+v", r)
+	reply := callAs[mcpserver.CommentResult](t, cs, "add_comment", map[string]any{"task": "1", "body": "a reply", "reply_to": top})
+	if reply.ThreadID != top || reply.CommentID == top || reply.CommentCount != 2 {
+		t.Fatalf("add_comment reply_to = %+v, want thread %d and count 2", reply, top)
 	}
 
-	task = callTask(t, cs, "get_task", map[string]any{"task": "K-1"})
+	task := callTask(t, cs, "get_task", map[string]any{"task": "K-1"})
 	if len(task.Comments) != 1 || len(task.Comments[0].Replies) != 1 || task.CommentCount != 2 {
 		t.Fatalf("get_task comments, count = %+v, %d", task.Comments, task.CommentCount)
+	}
+	if c := task.Comments[0]; c.ID != top || c.Author != kanban.AuthorAgent || c.Body != "from the agent" {
+		t.Fatalf("top comment = %+v, want author agent and the trimmed body", c)
+	}
+	if r := task.Comments[0].Replies[0]; r.ID != reply.CommentID || r.Author != kanban.AuthorAgent || r.Body != "a reply" {
+		t.Fatalf("reply = %+v", r)
 	}
 	list := structured[mcpserver.TaskList](t, callOK(t, cs, "list_tasks", map[string]any{}))
 	if len(list.Tasks) != 1 || list.Tasks[0].CommentCount != 2 {
@@ -523,13 +582,13 @@ func TestAddComment(t *testing.T) {
 	}
 }
 
-// edit_comment and delete_comment change only comments of the agent and return the task.
+// edit_comment and delete_comment change only comments of the agent.
 func TestEditDeleteComment(t *testing.T) {
 	svc, cs := newSession(t)
-	callTask(t, cs, "create_task", map[string]any{"title": "x"})
-	task := callTask(t, cs, "add_comment", map[string]any{"task": "K-1", "body": "mine"})
-	mine := task.Comments[0].ID
-	userTask, err := svc.AddComment(t.Context(), task.ID, kanban.CommentInput{Body: "user reply", ParentID: mine})
+	callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "x"})
+	added := callAs[mcpserver.CommentResult](t, cs, "add_comment", map[string]any{"task": "K-1", "body": "mine"})
+	mine := added.CommentID
+	userTask, err := svc.AddComment(t.Context(), added.ID, kanban.CommentInput{Body: "user reply", ParentID: mine})
 	if err != nil {
 		t.Fatalf("AddComment: %v", err)
 	}
@@ -547,14 +606,17 @@ func TestEditDeleteComment(t *testing.T) {
 		}
 	}
 
-	task = callTask(t, cs, "edit_comment", map[string]any{"comment_id": mine, "body": "  mine 2  "})
-	if c := task.Comments[0]; c.Body != "mine 2" || c.EditedAt == nil || c.Replies[0].Body != "user reply" {
-		t.Fatalf("edit_comment comment = %+v", c)
+	edited := callAs[mcpserver.CommentResult](t, cs, "edit_comment", map[string]any{"comment_id": mine, "body": "  mine 2  "})
+	if edited.CommentID != mine || edited.ThreadID != mine {
+		t.Fatalf("edit_comment = %+v, want comment and thread %d", edited, mine)
+	}
+	if c := callTask(t, cs, "get_task", map[string]any{"task": "K-1"}).Comments[0]; c.Body != "mine 2" || c.EditedAt == nil || c.Replies[0].Body != "user reply" {
+		t.Fatalf("edited comment = %+v", c)
 	}
 
-	task = callTask(t, cs, "delete_comment", map[string]any{"comment_id": mine})
-	if len(task.Comments) != 0 || task.CommentCount != 0 {
-		t.Fatalf("delete_comment comments, count = %+v, %d, want none", task.Comments, task.CommentCount)
+	del := callAs[mcpserver.TaskDeleted](t, cs, "delete_comment", map[string]any{"comment_id": mine})
+	if want := fmt.Sprintf("comment %d", mine); del.Deleted != want || del.CommentCount != 0 {
+		t.Fatalf("delete_comment = %+v, want %q and count 0", del, want)
 	}
 
 	tools := listTools(t, cs)
@@ -591,9 +653,9 @@ var summaryKeys = []string{"assignee", "assignee_name", "checklist_progress", "c
 
 // createFullTask creates a task with the project, two labels, two links and the description.
 // The project must exist.
-func createFullTask(t *testing.T, cs *mcp.ClientSession, project, title, desc string) kanban.Task {
+func createFullTask(t *testing.T, cs *mcp.ClientSession, project, title, desc string) mcpserver.CreateResult {
 	t.Helper()
-	return callTask(t, cs, "create_task", map[string]any{
+	return callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{
 		"title": title, "description": desc, "project": project, "labels": []string{"backend", "urgent"},
 		"links": []string{"https://linear.app/acme/issue/PRO-1256/rollout", "https://github.com/acme/api/pull/238"},
 	})
@@ -657,8 +719,8 @@ func TestListTasksSummaryKeys(t *testing.T) {
 
 func TestListTasksQueryMatchesDescription(t *testing.T) {
 	_, cs := newSession(t)
-	callTask(t, cs, "create_task", map[string]any{"title": "Other", "description": "a horse"})
-	want := callTask(t, cs, "create_task", map[string]any{"title": "Striped", "description": "This task is about a zebra."})
+	callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "Other", "description": "a horse"})
+	want := callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "Striped", "description": "This task is about a zebra."})
 
 	res, tasks := listTaskMaps(t, cs, map[string]any{"query": "zebra"})
 	if len(tasks) != 1 || tasks[0]["key"] != want.Key {
