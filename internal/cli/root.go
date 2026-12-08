@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,8 +19,12 @@ import (
 type app struct {
 	db     string
 	asJSON bool
+	as     string
 	out    io.Writer
 }
+
+// openOptions are the options of each kanban.Open. Tests set them.
+var openOptions []kanban.Option
 
 // defaultDB returns $KANBAN_DB, or ~/.kanban/kanban.db.
 func defaultDB() string {
@@ -45,6 +50,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 	root.PersistentFlags().StringVar(&a.db, "db", defaultDB(), "database file (default $KANBAN_DB, then ~/.kanban/kanban.db)")
 	root.PersistentFlags().BoolVar(&a.asJSON, "json", false, "print JSON in place of text")
+	root.PersistentFlags().StringVar(&a.as, "as", "", "actor of writes: user, agent or agent:NAME (default $KANBAN_ACTOR, then user)")
 	root.AddCommand(a.serveCmd(), a.mcpCmd(), a.taskCmd(), a.projectCmd(), a.noteCmd(), a.labelCmd(), a.versionCmd())
 	root.SetArgs(args)
 	root.SetOut(stdout)
@@ -58,7 +64,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 // withService opens the database, calls fn, and closes the database.
 func (a *app) withService(fn func(svc *kanban.Service) error) error {
-	svc, err := kanban.Open(a.db)
+	svc, err := kanban.Open(a.db, openOptions...)
 	if err != nil {
 		return err
 	}
@@ -66,8 +72,19 @@ func (a *app) withService(fn func(svc *kanban.Service) error) error {
 	return fn(svc)
 }
 
-// run returns a RunE that opens the service and calls fn.
+// run returns a RunE that opens the service and calls fn with the actor from --as or $KANBAN_ACTOR.
 func (a *app) run(fn func(ctx context.Context, svc *kanban.Service, args []string) error) func(*cobra.Command, []string) error {
+	return a.runService(func(ctx context.Context, svc *kanban.Service, args []string) error {
+		actor, err := kanban.ParseActor(cmp.Or(a.as, os.Getenv("KANBAN_ACTOR"), string(kanban.AuthorUser)))
+		if err != nil {
+			return err
+		}
+		return fn(kanban.WithActor(ctx, actor), svc, args)
+	})
+}
+
+// runService returns a RunE that opens the service and calls fn with the command context.
+func (a *app) runService(fn func(ctx context.Context, svc *kanban.Service, args []string) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		return a.withService(func(svc *kanban.Service) error { return fn(cmd.Context(), svc, args) })
 	}

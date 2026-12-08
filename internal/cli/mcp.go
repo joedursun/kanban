@@ -20,7 +20,7 @@ func (a *app) mcpCmd() *cobra.Command {
 			"and does not need a running server.\n\n" +
 			"  claude mcp add --scope user kanban -- kanban mcp",
 		Args: cobra.NoArgs,
-		RunE: a.run(func(ctx context.Context, svc *kanban.Service, _ []string) error {
+		RunE: a.runService(func(ctx context.Context, svc *kanban.Service, _ []string) error {
 			ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 			err := mcpserver.New(svc, kanban.Version).Run(ctx, &mcp.StdioTransport{})

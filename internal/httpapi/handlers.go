@@ -147,7 +147,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 		return body(r, func(in kanban.ChecklistInput) (kanban.Task, error) { return svc.CreateChecklist(ctx, id, in) })
 	}))
 	mux.Handle("POST /api/tasks/{id}/comments", s.task(http.StatusCreated, func(ctx context.Context, r *http.Request, id int64) (any, error) {
-		// CommentInput has no JSON author, so a body with "author" fails and the author is always user.
+		// CommentInput has no JSON author, so a body with "author" fails. The author is the kind of the request actor, user.
 		return body(r, func(in kanban.CommentInput) (kanban.Task, error) { return svc.AddComment(ctx, id, in) })
 	}))
 

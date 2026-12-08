@@ -270,7 +270,7 @@ func addTools(srv *mcp.Server, svc *kanban.Service) {
 		"Add a comment to a task as the agent. To reply, give `reply_to` with the id of a comment from get_task. A reply to a reply joins the same thread. Use comments for notes to the user, such as progress, questions, or the reason for a change. You cannot edit or delete comments. A `[name](/api/attachments/N)` reference in a comment is a file that the user attached.",
 		func(ctx context.Context, in addCommentIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) {
-				return svc.AddComment(ctx, id, kanban.CommentInput{Body: in.Body, ParentID: in.ReplyTo, Author: kanban.AuthorAgent})
+				return svc.AddComment(kanban.WithActor(ctx, kanban.AgentActor(kanban.DefaultAgentName)), id, kanban.CommentInput{Body: in.Body, ParentID: in.ReplyTo})
 			})
 		})
 

@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// AddComment adds a comment to a task. A reply to a reply joins the thread of its parent.
+// AddComment adds a comment to a task. The author is the kind of the context actor. A reply to a reply joins the thread of its parent.
 func (s *Service) AddComment(ctx context.Context, taskID int64, in CommentInput) (Task, error) {
 	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
 		if err := s.touch(ctx, tx, taskID); err != nil {
@@ -15,10 +15,6 @@ func (s *Service) AddComment(ctx context.Context, taskID int64, in CommentInput)
 		}
 		body, err := checkBody(in.Body)
 		if err != nil {
-			return 0, err
-		}
-		author := cmp.Or(in.Author, AuthorUser)
-		if err := checkActor("author", author); err != nil {
 			return 0, err
 		}
 		var parent any
@@ -38,7 +34,7 @@ func (s *Service) AddComment(ctx context.Context, taskID int64, in CommentInput)
 			parent = cmp.Or(top.Int64, in.ParentID)
 		}
 		_, err = tx.ExecContext(ctx, "INSERT INTO comments (task_id, parent_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)",
-			taskID, parent, author, body, s.stamp())
+			taskID, parent, ActorFrom(ctx).Kind, body, s.stamp())
 		return taskID, err
 	})
 }
