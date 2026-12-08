@@ -58,12 +58,9 @@ func (a *app) mcpCmd() *cobra.Command {
 // mcpActor returns the agent actor of "kanban mcp" from --actor, --as, $KANBAN_ACTOR, then agent.
 // Each source takes NAME, agent or agent:NAME. Kind user gives an invalid error.
 func (a *app) mcpActor(flag string) (kanban.Actor, error) {
-	actor, err := kanban.ParseActor(cmp.Or(flag, a.as, os.Getenv("KANBAN_ACTOR"), kanban.DefaultAgentName))
+	actor, err := mcpserver.ParseAgentActor(cmp.Or(flag, a.as, os.Getenv("KANBAN_ACTOR"), kanban.DefaultAgentName))
 	if err != nil {
 		return kanban.Actor{}, err
-	}
-	if actor.Kind != kanban.AuthorAgent {
-		return kanban.Actor{}, &kanban.Error{Code: kanban.CodeInvalid, Field: "actor", Message: "kanban mcp writes as an agent, so its actor cannot be user"}
 	}
 	if flag != "" && a.as != "" {
 		if as, err := kanban.ParseActor(a.as); err != nil || as != actor {

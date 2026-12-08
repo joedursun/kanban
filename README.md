@@ -52,7 +52,7 @@ If you would rather not keep a server running, Claude Code can start the MCP ser
 claude mcp add --scope user kanban -- kanban mcp
 ```
 
-MCP writes record the agent name `agent`. To use a different name, start the stdio server with `kanban mcp --actor NAME` or set `KANBAN_ACTOR`. Over HTTP, send the header `Kanban-Actor: NAME`. A write tool also takes an optional `actor` argument that replaces the name for one call.
+MCP writes record the agent name `agent`. To use a different name, start the stdio server with `kanban mcp --actor NAME` or set `KANBAN_ACTOR`. Over HTTP, send the header `Kanban-Actor` with the value `NAME`, `agent` or `agent:NAME`. A write tool also takes an optional `actor` argument that replaces the name for one call.
 
 Then assign a task to the agent in the UI and ask Claude Code to work its kanban queue.
 
@@ -232,10 +232,10 @@ Each event has an actor with a kind, `user` or `agent`, and a name. A name match
 | Web UI and REST API | Always `user`. |
 | CLI | `--as` or `KANBAN_ACTOR`, then `user`. The value is `user`, `agent`, `agent:NAME` or `NAME`. |
 | `kanban mcp` | `--actor`, then `--as`, then `KANBAN_ACTOR`, then `agent`. The value is `agent`, `agent:NAME` or `NAME`. |
-| `/mcp` | The `Kanban-Actor` header, then `agent`. The value is a `NAME`. |
-| A write tool call | The optional `actor` argument replaces the connection name for that call. |
+| `/mcp` | The `Kanban-Actor` header, then `agent`. The value is `agent`, `agent:NAME` or `NAME`. |
+| A write tool call | The optional `actor` argument replaces the connection name for that call. It takes the same values. |
 
-An MCP writer cannot be `user`. The value `user` gives an invalid argument error. `kanban serve --as` is an error, because REST writes as `user` and `/mcp` takes the name from the header.
+An MCP writer cannot be `user`. The value `user` gives an invalid argument error. A shell with `KANBAN_ACTOR=user` stops `kanban mcp` from starting, because MCP writes as an agent. The `--actor` flag overrides the variable. `kanban serve --as` is an error, because REST writes as `user` and `/mcp` takes the name from the header.
 
 An agent that runs the CLI in a shell must set `KANBAN_ACTOR`, for example `KANBAN_ACTOR=agent:worker-1`. Without it, its writes show as `user`.
 

@@ -2,6 +2,7 @@ package mcpserver_test
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
@@ -47,6 +48,47 @@ func TestStreamableHTTP(t *testing.T) {
 	}
 	if init := cs.InitializeResult(); init.ServerInfo.Version != kanban.Version {
 		t.Fatalf("server version = %q, want kanban.Version %q", init.ServerInfo.Version, kanban.Version)
+	}
+}
+
+// A client that drops the HTTP request ends a blocked wait_for_events at once.
+// The SDK propagates the cancellation only for protocol 2026-07-28 and later, the default of the test client.
+// For an older protocol the call lives until its timeout.
+func TestWaitForEventsHTTPCancel(t *testing.T) {
+	svc := newService(t)
+	blocked := make(chan struct{}, 1)
+	api, err := httpapi.New(svc, httpapi.Options{PollInterval: 5 * time.Millisecond, MCP: []mcpserver.Option{
+		mcpserver.WithMaxWait(10 * time.Minute),
+		mcpserver.WithBeforeWait(func() { blocked <- struct{}{} }),
+	}})
+	if err != nil {
+		t.Fatalf("httpapi.New: %v", err)
+	}
+	var inFlight atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inFlight.Add(1)
+		defer inFlight.Add(-1)
+		api.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	t.Cleanup(api.Close) // It runs first, so a failed test does not hang in ts.Close.
+	cs := clientConnect(t, &mcp.StreamableClientTransport{Endpoint: ts.URL + "/mcp", DisableStandaloneSSE: true, MaxRetries: -1})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	errc := make(chan error, 1)
+	go func() {
+		_, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "wait_for_events", Arguments: map[string]any{"timeout_ms": 600000}})
+		errc <- err
+	}()
+	<-blocked
+	cancel()
+	if err := <-errc; err == nil {
+		t.Fatal("CallTool after cancel = nil error, want a cancellation")
+	}
+	for deadline := time.Now().Add(5 * time.Second); inFlight.Load() != 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the handler of the dropped request did not return")
+		}
 	}
 }
 

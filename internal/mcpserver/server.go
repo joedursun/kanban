@@ -70,15 +70,28 @@ type toolSet struct {
 	opts options
 }
 
+// ParseAgentActor parses NAME, agent or agent:NAME. MCP writes as an agent, so kind user gives an invalid error.
+func ParseAgentActor(v string) (kanban.Actor, error) {
+	a, err := kanban.ParseActor(v)
+	if err == nil && a.Kind != kanban.AuthorAgent {
+		err = &kanban.Error{Code: kanban.CodeInvalid, Field: "actor", Message: "MCP writes as an agent, so the actor cannot be user"}
+	}
+	return a, err
+}
+
 // writeActor returns the agent actor of a write: the actor argument, then ActorHeader, then the default of the server, then agent.
-// req.Extra is nil over stdio.
+// An invalid ActorHeader fails each write. req.Extra is nil over stdio.
 func (o options) writeActor(req *mcp.CallToolRequest, arg string) (kanban.Actor, error) {
 	var header string
 	if req != nil && req.Extra != nil {
 		header = req.Extra.Header.Get(ActorHeader)
 	}
-	a := kanban.AgentActor(cmp.Or(arg, header, o.defaultActor, kanban.DefaultAgentName))
-	return a, a.Validate()
+	if header != "" {
+		if _, err := ParseAgentActor(header); err != nil {
+			return kanban.Actor{}, err
+		}
+	}
+	return ParseAgentActor(cmp.Or(arg, header, o.defaultActor, kanban.DefaultAgentName))
 }
 
 // actorIn is the optional actor argument of each write tool. Embed it last in the input of a write tool.

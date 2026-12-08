@@ -260,3 +260,17 @@ func TestWaitForEventsDescription(t *testing.T) {
 		}
 	}
 }
+
+// The description names the event fields and gives the default that the cap lowers.
+func TestWaitForEventsDescriptionValues(t *testing.T) {
+	cs := connect(t, newService(t), mcpserver.WithWaitDefault(time.Hour), mcpserver.WithMaxWait(30*time.Second))
+	desc := listTools(t, cs)["wait_for_events"].Description
+	if !strings.Contains(desc, "`timeout_ms` defaults to 30000") {
+		t.Errorf("description %q does not give the default 30000 that the cap sets", desc)
+	}
+	for _, field := range []string{"`seq`", "`event_id`", "`name`", "`timestamp`", "`tx`", "`actor`", "`task`", "`project_id`", "`prev_project_id`", "`data`"} {
+		if !strings.Contains(desc, field) {
+			t.Errorf("description does not name the event field %s", field)
+		}
+	}
+}

@@ -192,3 +192,25 @@ func TestResourceUpdatedHTTP(t *testing.T) {
 		}
 	}
 }
+
+// The notifier goroutine stops when the waiter stops.
+func TestNotifierStopsWithWaiter(t *testing.T) {
+	svc := newService(t)
+	w := kanban.NewWaiter(svc, 5*time.Millisecond)
+	t.Cleanup(w.Close)
+	done, err := mcpserver.StartNotifier(svc, w)
+	if err != nil {
+		t.Fatalf("StartNotifier: %v", err)
+	}
+	select {
+	case <-done:
+		t.Fatal("the notifier stopped before the waiter")
+	case <-time.After(20 * time.Millisecond):
+	}
+	w.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the notifier did not stop with the waiter")
+	}
+}

@@ -1,6 +1,10 @@
 package cli
 
 import (
+	"context"
+	"log/slog"
+	"net"
+	"net/http"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -20,4 +24,12 @@ func SetMCPTransport(t *testing.T, tr mcp.Transport) {
 	old := mcpTransport
 	mcpTransport = func() mcp.Transport { return tr }
 	t.Cleanup(func() { mcpTransport = old })
+}
+
+// Serve runs the HTTP server of "kanban serve" on ln with h until ctx ends.
+func Serve(ctx context.Context, ln net.Listener, h interface {
+	http.Handler
+	Close()
+}) error {
+	return serve(ctx, ln, h, slog.New(slog.DiscardHandler), "", false)
 }

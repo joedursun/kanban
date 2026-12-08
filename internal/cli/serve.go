@@ -72,8 +72,14 @@ func (a *app) serveCmd() *cobra.Command {
 	return cmd
 }
 
-// serve runs the HTTP server until SIGINT or SIGTERM, then shuts it down.
-func serve(ctx context.Context, ln net.Listener, api *httpapi.Server, log *slog.Logger, db string, open bool) error {
+// closeHandler is an HTTP handler whose Close ends its blocked requests.
+type closeHandler interface {
+	http.Handler
+	Close()
+}
+
+// serve runs the HTTP server until SIGINT, SIGTERM or the end of ctx, then shuts it down.
+func serve(ctx context.Context, ln net.Listener, api closeHandler, log *slog.Logger, db string, open bool) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	url := "http://" + ln.Addr().String()

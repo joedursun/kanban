@@ -108,6 +108,7 @@ type notifier struct {
 
 	mu      sync.Mutex
 	started bool
+	done    chan struct{} // closed when the goroutine stops
 }
 
 // subscribe accepts only the URIs of the events resources.
@@ -136,12 +137,13 @@ func (n *notifier) start() error {
 		reg.Unregister()
 		return err
 	}
-	n.started = true
+	n.started, n.done = true, make(chan struct{})
 	go n.run(reg, head)
 	return nil
 }
 
 func (n *notifier) run(reg *kanban.Registration, head int64) {
+	defer close(n.done)
 	defer reg.Unregister()
 	for {
 		select {
