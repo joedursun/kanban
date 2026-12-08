@@ -61,7 +61,20 @@ func TestMCPStdio(t *testing.T) {
 func mcpActor(t *testing.T, args ...string) kanban.Actor {
 	t.Helper()
 	last := lastWriteActor(t)
-	c := newCLI(t)
+	cs, wait := startMCP(t, newCLI(t), args...)
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "create_task", Arguments: map[string]any{"title": "x"}})
+	if err != nil || res.IsError {
+		t.Fatalf("create_task: err %v, result %+v", err, res)
+	}
+	got := last()
+	wait()
+	return got
+}
+
+// startMCP runs "kanban mcp" in the process with args and connects a client.
+// wait closes the client and fails the test when the command does not exit with 0.
+func startMCP(t *testing.T, c *cliEnv, args ...string) (cs *mcp.ClientSession, wait func()) {
+	t.Helper()
 	clientT, serverT := mcp.NewInMemoryTransports()
 	cli.SetMCPTransport(t, serverT)
 	done := make(chan string, 1)
@@ -78,7 +91,6 @@ func mcpActor(t *testing.T, args ...string) kanban.Actor {
 		cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0"}, nil).Connect(t.Context(), clientT, nil)
 		connected <- session{cs, err}
 	}()
-	var cs *mcp.ClientSession
 	select {
 	case msg := <-done:
 		t.Fatalf("kanban mcp stopped before the client connected: %s", msg)
@@ -88,16 +100,13 @@ func mcpActor(t *testing.T, args ...string) kanban.Actor {
 		}
 		cs = s.cs
 	}
-	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "create_task", Arguments: map[string]any{"title": "x"}})
-	if err != nil || res.IsError {
-		t.Fatalf("create_task: err %v, result %+v", err, res)
+	return cs, func() {
+		t.Helper()
+		cs.Close()
+		if msg := <-done; !strings.HasPrefix(msg, "exit 0:") {
+			t.Fatalf("kanban mcp: %s", msg)
+		}
 	}
-	got := last()
-	cs.Close()
-	if msg := <-done; !strings.HasPrefix(msg, "exit 0:") {
-		t.Fatalf("kanban mcp: %s", msg)
-	}
-	return got
 }
 
 func TestMCPActor(t *testing.T) {

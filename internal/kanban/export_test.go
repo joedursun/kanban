@@ -3,6 +3,7 @@ package kanban
 import (
 	"context"
 	"database/sql"
+	"time"
 )
 
 // DB returns the database handle of s, so external tests can read rows.
@@ -27,3 +28,9 @@ func Emit(ctx context.Context, s *Service, fail error, evs ...TestEvent) error {
 		return fail
 	})
 }
+
+// SetPruneBatch sets the number of rows that one prune transaction deletes.
+func SetPruneBatch(s *Service, n int) { s.pruneBatch = n }
+
+// SetPruneInterval sets the time between two prunes of StartPrune.
+func SetPruneInterval(s *Service, d time.Duration) { s.pruneEvery = d }
