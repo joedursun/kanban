@@ -19,6 +19,7 @@ import (
 
 	"github.com/joedursun/kanban/internal/httpapi"
 	"github.com/joedursun/kanban/internal/kanban"
+	"github.com/joedursun/kanban/internal/mcpserver"
 	"github.com/joedursun/kanban/internal/web"
 )
 
@@ -29,6 +30,7 @@ func (a *app) serveCmd() *cobra.Command {
 	var port int
 	var open, dev bool
 	var keep retention
+	var maxWait time.Duration
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the web UI, REST API, and MCP endpoint",
@@ -36,6 +38,9 @@ func (a *app) serveCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if a.as != "" {
 				return errors.New("serve does not take --as: REST writes as user, and /mcp takes the agent name from the Kanban-Actor header")
+			}
+			if maxWait <= 0 {
+				return errors.New("--mcp-max-wait must be positive")
 			}
 			ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 			if err != nil {
@@ -45,7 +50,7 @@ func (a *app) serveCmd() *cobra.Command {
 			return a.withService(func(svc *kanban.Service) error {
 				defer startPrune(cmd, svc, keep)()
 				log := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
-				opts := httpapi.Options{Logger: log}
+				opts := httpapi.Options{Logger: log, MCP: []mcpserver.Option{mcpserver.WithMaxWait(maxWait)}}
 				if dev {
 					opts.Static = web.DirFS(devStatic)
 				}
@@ -63,6 +68,7 @@ func (a *app) serveCmd() *cobra.Command {
 	f.BoolVar(&open, "open", false, "open the UI in the default browser")
 	retentionFlag(cmd, &keep)
 	f.BoolVar(&dev, "dev", false, "serve "+devStatic+" from disk in place of the embedded files")
+	f.DurationVar(&maxWait, "mcp-max-wait", mcpserver.MaxHTTPWait, "cap of the wait_for_events wait on /mcp; a cap above 50s needs a longer server timeout in the MCP client config")
 	return cmd
 }
 

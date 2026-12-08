@@ -46,7 +46,7 @@ With the server running, register its MCP endpoint:
 claude mcp add --transport http --scope user kanban http://127.0.0.1:4747/mcp
 ```
 
-If you would rather not keep a server running, Claude Code can start the MCP server itself over stdio. It has the same 19 tools and reads the same database file.
+If you would rather not keep a server running, Claude Code can start the MCP server itself over stdio. It has the same 20 tools and reads the same database file.
 
 ```sh
 claude mcp add --scope user kanban -- kanban mcp

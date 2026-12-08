@@ -37,7 +37,12 @@ func (a *app) mcpCmd() *cobra.Command {
 				ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 				defer stop()
 				defer startPrune(cmd, svc, keep)()
-				err := mcpserver.New(svc, kanban.Version, mcpserver.WithDefaultActor(actor.Name)).Run(ctx, mcpTransport())
+				waiter := kanban.NewWaiter(svc, 0)
+				defer waiter.Close()
+				context.AfterFunc(ctx, waiter.Close)
+				srv := mcpserver.New(svc, kanban.Version, mcpserver.WithDefaultActor(actor.Name), mcpserver.WithWaiter(waiter),
+					mcpserver.WithWaitDefault(mcpserver.DefaultStdioWait), mcpserver.WithMaxWait(mcpserver.MaxStdioWait))
+				err := srv.Run(ctx, mcpTransport())
 				if ctx.Err() != nil {
 					return nil
 				}
