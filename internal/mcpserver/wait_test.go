@@ -176,7 +176,9 @@ func TestWaitForEventsShutdown(t *testing.T) {
 
 func TestWaitForEventsImmediate(t *testing.T) {
 	e := newWaitEnv(t)
-	e.addComment(t)
+	if _, err := e.svc.AddComment(t.Context(), e.taskID, kanban.CommentInput{Body: "hello"}); err != nil {
+		t.Fatalf("AddComment: %v", err)
+	}
 	res := e.wait(t, map[string]any{"timeout_ms": 0})
 	if len(res.Events) != 0 || res.Cursor != e.head(t) || !res.Scope.Board {
 		t.Fatalf("result = %+v, want no events at the head", res)

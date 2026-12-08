@@ -13,10 +13,11 @@ import (
 )
 
 type Options struct {
-	PollInterval time.Duration // 0 means kanban.DefaultPollInterval
-	Keepalive    time.Duration // 0 means 25s
-	Static       fs.FS         // nil means web.FS()
-	Logger       *slog.Logger  // nil means slog.Default()
+	PollInterval time.Duration      // 0 means kanban.DefaultPollInterval
+	Keepalive    time.Duration      // 0 means 25s
+	Static       fs.FS              // nil means web.FS()
+	Logger       *slog.Logger       // nil means slog.Default()
+	MCP          []mcpserver.Option // options of /mcp; the server adds its waiter
 }
 
 type Server struct {
@@ -54,7 +55,7 @@ func New(svc *kanban.Service, opts Options) (*Server, error) {
 
 	mux := http.NewServeMux()
 	s.routes(mux)
-	mux.Handle("/mcp", mcpserver.NewHandler(svc, kanban.Version))
+	mux.Handle("/mcp", mcpserver.NewHandler(svc, kanban.Version, append(opts.MCP, mcpserver.WithWaiter(s.waiter))...))
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.Handle("GET /static/", staticFiles(s.static))
 	s.handler = hostCheck(crossOrigin(asUser(mux)))
@@ -71,5 +72,5 @@ func asUser(next http.Handler) http.Handler {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
 
-// Close stops the waiter and ends SSE streams. It is safe to call twice.
+// Close stops the waiter. It ends the SSE streams and the blocked /mcp waits. It is safe to call twice.
 func (s *Server) Close() { s.waiter.Close() }
