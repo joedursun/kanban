@@ -63,7 +63,7 @@ func TestTaskCreatedEvent(t *testing.T) {
 	wantEventRef(t, evs[0], task.ID, "Add events", &p.ID, nil)
 	cl := task.Checklists[0]
 	wantEventData(t, evs[0], map[string]any{
-		"status": "todo", "position": 1, "assignee": "agent", "description": "Emit the events.",
+		"status": "todo", "position": 1, "assignee": "agent", "assignee_name": "", "description": "Emit the events.",
 		"labels": []string{"api", "bug"},
 		"links": []map[string]any{
 			{"kind": "ticket", "label": "PRO-12", "url": ""},
@@ -84,7 +84,7 @@ func TestTaskCreatedEventEmptyLists(t *testing.T) {
 	wantEventNames(t, evs, kanban.EventTaskCreated)
 	wantEventRef(t, evs[0], task.ID, "bare", nil, nil)
 	wantEventData(t, evs[0], map[string]any{
-		"status": "backlog", "position": 0, "assignee": "user", "description": "",
+		"status": "backlog", "position": 0, "assignee": "user", "assignee_name": "", "description": "",
 		"labels": []string{}, "links": []any{}, "checklists": []any{},
 	})
 }
@@ -157,7 +157,82 @@ func TestTaskAssignedEvent(t *testing.T) {
 	evs := eventsAfter(t, s, start)
 	wantEventNames(t, evs, kanban.EventTaskAssigned)
 	wantEventRef(t, evs[0], task.ID, "t", &p.ID, nil)
-	wantEventData(t, evs[0], map[string]any{"from": "user", "to": "agent", "reason": "set"})
+	wantEventData(t, evs[0], map[string]any{"from": "user", "to": "agent", "from_name": "", "to_name": "", "reason": "set"})
+}
+
+// A change of the assignee or of assignee_name gives one task.assigned with both names.
+func TestTaskAssignedEventNames(t *testing.T) {
+	tests := []struct {
+		name  string
+		start assignment
+		in    kanban.UpdateTaskInput
+		want  map[string]any
+	}{
+		{"user to worker", toUser, kanban.UpdateTaskInput{Assignee: ptr(kanban.AuthorAgent), AssigneeName: ptr(worker)},
+			map[string]any{"from": "user", "to": "agent", "from_name": "", "to_name": worker, "reason": "set"}},
+		{"agent to worker", toAgent, kanban.UpdateTaskInput{AssigneeName: ptr(worker)},
+			map[string]any{"from": "agent", "to": "agent", "from_name": "", "to_name": worker, "reason": "set"}},
+		{"worker to other worker", toWorker, kanban.UpdateTaskInput{AssigneeName: ptr(toOtherWorker.name)},
+			map[string]any{"from": "agent", "to": "agent", "from_name": worker, "to_name": toOtherWorker.name, "reason": "set"}},
+		{"worker cleared", toWorker, kanban.UpdateTaskInput{AssigneeName: ptr("")},
+			map[string]any{"from": "agent", "to": "agent", "from_name": worker, "to_name": "", "reason": "set"}},
+		{"worker to user", toWorker, kanban.UpdateTaskInput{Assignee: ptr(kanban.AuthorUser)},
+			map[string]any{"from": "agent", "to": "user", "from_name": worker, "to_name": "", "reason": "set"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newService(t)
+			task := mustCreateAssigned(t, s, kanban.Todo, tt.start)
+			start := eventHead(t, s)
+			mustUpdate(t, s, task.ID, tt.in)
+			evs := eventsAfter(t, s, start)
+			wantEventNames(t, evs, kanban.EventTaskAssigned)
+			wantEventRef(t, evs[0], task.ID, "t", nil, nil)
+			wantEventData(t, evs[0], tt.want)
+		})
+	}
+}
+
+// An update that keeps the assignee and assignee_name emits nothing.
+func TestTaskAssignedEventNoChange(t *testing.T) {
+	s := newService(t)
+	task := mustCreateAssigned(t, s, kanban.Todo, toWorker)
+	start := eventHead(t, s)
+	mustUpdate(t, s, task.ID, kanban.UpdateTaskInput{Assignee: ptr(kanban.AuthorAgent)})
+	mustUpdate(t, s, task.ID, kanban.UpdateTaskInput{AssigneeName: ptr(worker)})
+	mustUpdate(t, s, task.ID, kanban.UpdateTaskInput{Assignee: ptr(kanban.AuthorAgent), AssigneeName: ptr(worker)})
+	if evs := eventsAfter(t, s, start); len(evs) != 0 {
+		wantEventNames(t, evs)
+	}
+}
+
+// task.created carries assignee_name. CreateTask emits no task.assigned.
+func TestTaskCreatedEventAssigneeName(t *testing.T) {
+	s := newService(t)
+	task := mustCreateAssigned(t, s, kanban.Todo, toWorker)
+	evs := eventsAfter(t, s, 0)
+	wantEventNames(t, evs, kanban.EventTaskCreated)
+	wantEventRef(t, evs[0], task.ID, "t", nil, nil)
+	wantEventData(t, evs[0], map[string]any{
+		"status": "todo", "position": 0, "assignee": "agent", "assignee_name": worker, "description": "",
+		"labels": []string{}, "links": []any{}, "checklists": []any{},
+	})
+}
+
+// A move that is no hand-back keeps the name and emits no task.assigned.
+// The hand-back of a worker task gives task.assigned with from_name.
+func TestTaskMovedEventWithHandBackName(t *testing.T) {
+	s := newService(t)
+	task := mustCreateAssigned(t, s, kanban.Todo, toWorker)
+	start := eventHead(t, s)
+	mustMove(t, s, task.ID, kanban.MoveInput{Status: kanban.InProgress})
+	wantEventNames(t, eventsAfter(t, s, start), kanban.EventTaskMoved)
+
+	start = eventHead(t, s)
+	mustMove(t, s, task.ID, kanban.MoveInput{Status: kanban.InReview})
+	evs := eventsAfter(t, s, start)
+	wantEventNames(t, evs, kanban.EventTaskMoved, kanban.EventTaskAssigned)
+	wantEventData(t, evs[1], map[string]any{"from": "agent", "to": "user", "from_name": worker, "to_name": "", "reason": "hand_back"})
 }
 
 // A status change gives task.moved. A hand-back adds task.assigned in the same transaction.
@@ -185,7 +260,7 @@ func TestTaskMovedEventWithHandBack(t *testing.T) {
 		"from": map[string]any{"status": "in_progress", "position": 1},
 		"to":   map[string]any{"status": "in_review", "position": 1},
 	})
-	wantEventData(t, evs[1], map[string]any{"from": "agent", "to": "user", "reason": "hand_back"})
+	wantEventData(t, evs[1], map[string]any{"from": "agent", "to": "user", "from_name": "", "to_name": "", "reason": "hand_back"})
 }
 
 // A move to done has position 0. A task that is already the user's gets no task.assigned.
@@ -227,7 +302,7 @@ func TestTaskReorderedEvent(t *testing.T) {
 func TestTaskDeletedEvent(t *testing.T) {
 	s := newService(t)
 	p := mustProject(t, s, "One")
-	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "gone", Status: kanban.InProgress, Assignee: kanban.AuthorAgent,
+	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "gone", Status: kanban.InProgress, Assignee: kanban.AuthorAgent, AssigneeName: worker,
 		Project: "One", Labels: []string{"b", "a"},
 		Checklists: []kanban.ChecklistInput{{Title: "x", Items: []kanban.ItemInput{{Text: "1"}, {Text: "2"}}}, {Title: "y"}}})
 	mustCreateTitles(t, s, kanban.InProgress, "below")
@@ -248,7 +323,7 @@ func TestTaskDeletedEvent(t *testing.T) {
 	wantEventNames(t, evs, kanban.EventTaskDeleted)
 	wantEventRef(t, evs[0], task.ID, "gone", &p.ID, nil)
 	wantEventData(t, evs[0], map[string]any{
-		"status": "in_progress", "assignee": "agent", "labels": []string{"a", "b"},
+		"status": "in_progress", "assignee": "agent", "assignee_name": worker, "labels": []string{"a", "b"},
 		"counts": map[string]any{"comments": 2, "checklists": 2, "items": 2, "attachments": 1},
 	})
 }

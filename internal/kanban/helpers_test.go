@@ -314,3 +314,37 @@ func wantEventData(t *testing.T, e eventRow, want any) {
 		t.Fatalf("event %d %s data = %s, want %s", e.Seq, e.Name, got, b)
 	}
 }
+
+// worker is the worker name in the assignee_name tests.
+const worker = "worker-k31"
+
+// assignment is the assignee and the assignee_name of a task.
+type assignment struct {
+	assignee kanban.Author
+	name     string
+}
+
+var (
+	toUser        = assignment{kanban.AuthorUser, ""}
+	toAgent       = assignment{kanban.AuthorAgent, ""}
+	toWorker      = assignment{kanban.AuthorAgent, worker}
+	toOtherWorker = assignment{kanban.AuthorAgent, "worker-2"}
+)
+
+// mustCreateAssigned creates the task "t" in status st with the assignment a.
+func mustCreateAssigned(t *testing.T, s *kanban.Service, st kanban.Status, a assignment) kanban.Task {
+	t.Helper()
+	return mustCreate(t, s, kanban.CreateTaskInput{Title: "t", Status: st, Assignee: a.assignee, AssigneeName: a.name})
+}
+
+// wantAssignment checks the assignment of task and of the stored task.
+func wantAssignment(t *testing.T, s *kanban.Service, task kanban.Task, want assignment) {
+	t.Helper()
+	if got := (assignment{task.Assignee, task.AssigneeName}); got != want {
+		t.Fatalf("task %d assignee, assignee_name = %q, %q, want %q, %q", task.ID, got.assignee, got.name, want.assignee, want.name)
+	}
+	stored := mustGet(t, s, task.ID)
+	if got := (assignment{stored.Assignee, stored.AssigneeName}); got != want {
+		t.Fatalf("GetTask(%d) assignee, assignee_name = %q, %q, want %q, %q", task.ID, got.assignee, got.name, want.assignee, want.name)
+	}
+}

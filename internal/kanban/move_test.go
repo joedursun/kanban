@@ -203,6 +203,34 @@ func TestMoveHandsBack(t *testing.T) {
 	}
 }
 
+// The hand-back also clears assignee_name. Each other move keeps it.
+func TestMoveAssigneeName(t *testing.T) {
+	tests := []struct {
+		name    string
+		to      kanban.Status
+		reorder bool // move before another task in todo
+		want    assignment
+	}{
+		{"to in_progress", kanban.InProgress, false, toWorker},
+		{"reorder in todo", kanban.Todo, true, toWorker},
+		{"to in_review", kanban.InReview, false, toUser},
+		{"to blocked", kanban.Blocked, false, toUser},
+		{"to done", kanban.Done, false, toUser},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newService(t)
+			other := mustCreate(t, s, kanban.CreateTaskInput{Title: "other"})
+			task := mustCreateAssigned(t, s, kanban.Todo, toWorker)
+			in := kanban.MoveInput{Status: tt.to}
+			if tt.reorder {
+				in.BeforeID = &other.ID
+			}
+			wantAssignment(t, s, mustMove(t, s, task.ID, in), tt.want)
+		})
+	}
+}
+
 // A move that fails keeps the assignee, and a move from done to done is no status change.
 func TestMoveHandBackOnlyOnSuccess(t *testing.T) {
 	s := newService(t)

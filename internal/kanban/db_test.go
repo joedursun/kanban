@@ -637,7 +637,8 @@ const rebuildTasksSQL = `CREATE TABLE tasks_new (
   created_at   TEXT NOT NULL,
   updated_at   TEXT NOT NULL,
   completed_at TEXT,
-  assignee     TEXT NOT NULL DEFAULT 'user'
+  assignee     TEXT NOT NULL DEFAULT 'user',
+  assignee_name TEXT NOT NULL DEFAULT ''
 );
 INSERT INTO tasks_new SELECT * FROM tasks;
 DELETE FROM sqlite_sequence WHERE name = 'tasks_new';
@@ -1114,5 +1115,38 @@ func TestUpgradeV6AddsEventTaskTitle(t *testing.T) {
 	}
 	if seq != 1 || taskID != 3 || title.Valid {
 		t.Fatalf("event = %d, %d, %v, want 1, 3, NULL", seq, taskID, title)
+	}
+}
+
+// The real Open upgrades a version 7 database. Old tasks get an empty assignee_name.
+func TestUpgradeV7AddsAssigneeName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	v7 := realMigrations(t)
+	delete(v7, "migrations/0008_assignee_name.sql")
+	old := openFS(t, path, v7)
+	if _, err := old.db.ExecContext(t.Context(), `INSERT INTO tasks
+		(id, title, status, position, created_at, updated_at, assignee) VALUES (1, 'Seeded', 'todo', 0, ?, ?, 'agent')`,
+		seedTime, seedTime); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	s := openInternal(t, path)
+	if v := userVersion(t, s.db); v != latestMigration(t) {
+		t.Fatalf("user_version = %d, want %d", v, latestMigration(t))
+	}
+	var name string
+	if err := s.db.QueryRowContext(t.Context(), "SELECT assignee_name FROM tasks WHERE id = 1").Scan(&name); err != nil {
+		t.Fatalf("read assignee_name: %v", err)
+	}
+	if name != "" {
+		t.Fatalf("assignee_name = %q, want empty", name)
+	}
+	task, err := s.GetTask(t.Context(), 1)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if task.Assignee != AuthorAgent || task.AssigneeName != "" {
+		t.Fatalf("assignee, assignee_name = %q, %q, want agent, empty", task.Assignee, task.AssigneeName)
 	}
 }

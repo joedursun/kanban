@@ -1,6 +1,7 @@
 package mcpserver_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/joedursun/kanban/internal/kanban"
@@ -80,5 +81,27 @@ func TestAgentFlow(t *testing.T) {
 	}
 	if a, b := mustJSON(t, list.Tasks[0].Links), mustJSON(t, viaSvc.Links); a != b {
 		t.Fatalf("list_tasks links %s, service links %s", a, b)
+	}
+}
+
+// A coordinator gives a task to a worker by name. The worker finds it in its own queue,
+// and the hand-back clears the name.
+func TestWorkerFlow(t *testing.T) {
+	_, cs := newSession(t)
+	ref := callTask(t, cs, "create_task", map[string]any{"title": "Split the parser", "actor": "coord"}).Key
+	callNamed(t, cs, "update_task", map[string]any{"task": ref, "actor": "coord", "assignee": "agent", "assignee_name": worker}, "agent", worker)
+
+	if got, want := listNamed(t, cs, map[string]any{"assignee_name": worker}), []string{ref + " " + worker}; !slices.Equal(got, want) {
+		t.Fatalf("worker queue = %q, want %q", got, want)
+	}
+	if got := listNamed(t, cs, map[string]any{"assignee_name": "none"}); len(got) != 0 {
+		t.Fatalf("coordinator queue = %q, want empty", got)
+	}
+
+	callNamed(t, cs, "move_task", map[string]any{"task": ref, "status": "in_progress", "actor": worker}, "agent", worker)
+	callNamed(t, cs, "move_task", map[string]any{"task": ref, "status": "in_review", "actor": worker}, "user", "")
+	callNamed(t, cs, "get_task", map[string]any{"task": ref}, "user", "")
+	if got := listNamed(t, cs, map[string]any{"assignee_name": worker}); len(got) != 0 {
+		t.Fatalf("worker queue after in_review = %q, want empty", got)
 	}
 }

@@ -27,6 +27,7 @@ const (
 	parityStatus      = "in_review"
 	parityProject     = "Kanban"
 	parityAssignee    = "agent"
+	parityWorker      = "worker-k31"
 )
 
 var (
@@ -152,6 +153,7 @@ func viaREST(t *testing.T) []byte {
 	return post("/api/tasks", map[string]any{
 		"title": parityTitle, "description": parityDescription, "status": parityStatus,
 		"project": parityProject, "labels": parityLabels, "links": parityLinks, "assignee": parityAssignee,
+		"assignee_name": parityWorker,
 	}, 201)
 }
 
@@ -162,6 +164,7 @@ func viaMCP(t *testing.T) []byte {
 	return call("create_task", map[string]any{
 		"title": parityTitle, "description": parityDescription, "status": parityStatus,
 		"project": parityProject, "labels": parityLabels, "links": parityLinks, "assignee": parityAssignee,
+		"assignee_name": parityWorker,
 	})
 }
 
@@ -169,7 +172,8 @@ func viaCLI(t *testing.T) []byte {
 	t.Helper()
 	c := newCLI(t)
 	c.ok("project", "add", parityProject)
-	args := []string{"task", "add", parityTitle, "-d", parityDescription, "-s", parityStatus, "-p", parityProject, "-a", parityAssignee}
+	args := []string{"task", "add", parityTitle, "-d", parityDescription, "-s", parityStatus, "-p", parityProject, "-a", parityAssignee,
+		"--assignee-name", parityWorker}
 	for _, l := range parityLabels {
 		args = append(args, "-l", l)
 	}
@@ -209,8 +213,8 @@ func dropKeys(t *testing.T, name string, m map[string]any, keys ...string) {
 
 func TestParity(t *testing.T) {
 	rest := withoutTimes(t, "REST", viaREST(t))
-	if rest["assignee"] != parityAssignee {
-		t.Fatalf("REST task assignee = %v, want %s", rest["assignee"], parityAssignee)
+	if rest["assignee"] != parityAssignee || rest["assignee_name"] != parityWorker {
+		t.Fatalf("REST task assignee, assignee_name = %v, %v, want %s, %s", rest["assignee"], rest["assignee_name"], parityAssignee, parityWorker)
 	}
 	for name, data := range map[string][]byte{"MCP": viaMCP(t), "CLI": viaCLI(t)} {
 		got := withoutTimes(t, name, data)
@@ -289,7 +293,7 @@ type eventCase struct {
 
 // eventNewTask is the task of the create case, for REST and MCP.
 var eventNewTask = map[string]any{"title": "Write docs", "description": "d", "status": "todo", "assignee": "agent",
-	"project": "Kanban", "labels": []string{"api"}, "links": []string{"PRO-1256"}}
+	"assignee_name": parityWorker, "project": "Kanban", "labels": []string{"api"}, "links": []string{"PRO-1256"}}
 
 var eventCases = []eventCase{
 	{
@@ -298,7 +302,7 @@ var eventCases = []eventCase{
 		body: eventNewTask,
 		tool: "create_task",
 		args: eventNewTask,
-		cli:  []string{"task", "add", "Write docs", "-d", "d", "-s", "todo", "-a", "agent", "-p", "Kanban", "-l", "api", "--link", "PRO-1256"},
+		cli:  []string{"task", "add", "Write docs", "-d", "d", "-s", "todo", "-a", "agent", "--assignee-name", parityWorker, "-p", "Kanban", "-l", "api", "--link", "PRO-1256"},
 	},
 	{
 		name: "update task", want: []kanban.EventName{kanban.EventTaskUpdated},
@@ -310,6 +314,12 @@ var eventCases = []eventCase{
 		method: "PATCH", path: "/api/tasks/1", body: map[string]any{"assignee": "user"},
 		tool: "update_task", args: map[string]any{"task": "K-1", "assignee": "user"},
 		cli: []string{"task", "assign", "K-1", "user"},
+	},
+	{
+		name: "assign task to a named agent", want: []kanban.EventName{kanban.EventTaskAssigned},
+		method: "PATCH", path: "/api/tasks/1", body: map[string]any{"assignee_name": parityWorker},
+		tool: "update_task", args: map[string]any{"task": "K-1", "assignee_name": parityWorker},
+		cli: []string{"task", "assign", "K-1", "agent", "--assignee-name", parityWorker},
 	},
 	{
 		name: "move with hand-back", want: []kanban.EventName{kanban.EventTaskMoved, kanban.EventTaskAssigned},

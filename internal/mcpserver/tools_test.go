@@ -23,7 +23,7 @@ var readOnlyTools = []string{"list_tasks", "get_task", "list_projects_and_labels
 // destructiveTools keep the default DestructiveHint.
 var destructiveTools = []string{"delete_task", "delete_checklist", "delete_comment", "delete_project_note"}
 
-const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment. Call edit_comment or delete_comment to change or remove your own comment. Each task has an assignee, user or agent. Your queue is list_tasks with assignee agent. If your prompt gives you a task key, work only on that task. Do not take tasks from the queue. Before you work on a task, read it and its comments with get_task. Continue a task that is in_progress first. Next, take a task in blocked or in_review. The user assigned it back to you with new comments, so read them, move the task to in_progress, and continue. Otherwise take the first todo task; the user orders that column. Move a task to in_progress when you start it. When you finish, move it to in_review, which assigns it back to the user. If you need the user, add a comment and move the task to blocked. A project has a description and notes. A note is one fact that many tasks of the project use: a constraint, a closed decision, or the path of a plan file. For a task with a project, get_task returns the project description, the pinned notes in full, and the id and title of each other note. With no task, call get_project to read the same block. Call list_project_notes to read the other notes that apply to your work. Do not copy a project note into a task. When a decision task closes, write the answer as a note with save_project_note and put the source link in the body. A note title states the fact. Pin a note only if a task can cause damage without it. Call wait_for_events to learn what changed on the board. It returns the events after cursor, and it blocks until an event matches or timeout_ms ends. Pass the returned cursor to the next call. To start, call it with timeout_ms 0, then call list_tasks once. If your client supports resource subscriptions, subscribe to kanban://events, kanban://projects/{id}/events or kanban://tasks/{key}/events. An update has no payload, so call wait_for_events when one arrives. Each write tool takes an optional actor argument, your agent name for that call. A coordinator passes actor on its own writes and gives only that name in exclude_actors. An agent that uses the kanban CLI sets the environment variable KANBAN_ACTOR to NAME, agent or agent:NAME."
+const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment. Call edit_comment or delete_comment to change or remove your own comment. Each task has an assignee, user or agent. A task of the agent can have an assignee_name, the name of one worker agent. If a coordinator gave you a worker name, pass it as actor on each write. Then your queue is list_tasks with assignee_name set to that name, and you work only on those tasks. Otherwise your queue is list_tasks with assignee_name none, the agent tasks with no name. This is the queue of a coordinator and of an agent that works alone, with any actor name. If your prompt gives you a task key, work only on that task. Do not take tasks from the queue. Before you work on a task, read it and its comments with get_task. Continue a task that is in_progress first. Next, take a task in blocked or in_review. The user assigned it back to you with new comments, so read them, move the task to in_progress, and continue. Otherwise take the first todo task; the user orders that column. Move a task to in_progress when you start it. When you finish, move it to in_review, which assigns it back to the user. If you need the user, add a comment and move the task to blocked. A project has a description and notes. A note is one fact that many tasks of the project use: a constraint, a closed decision, or the path of a plan file. For a task with a project, get_task returns the project description, the pinned notes in full, and the id and title of each other note. With no task, call get_project to read the same block. Call list_project_notes to read the other notes that apply to your work. Do not copy a project note into a task. When a decision task closes, write the answer as a note with save_project_note and put the source link in the body. A note title states the fact. Pin a note only if a task can cause damage without it. Call wait_for_events to learn what changed on the board. It returns the events after cursor, and it blocks until an event matches or timeout_ms ends. Pass the returned cursor to the next call. To start, call it with timeout_ms 0, then call list_tasks once. If your client supports resource subscriptions, subscribe to kanban://events, kanban://projects/{id}/events or kanban://tasks/{key}/events. An update has no payload, so call wait_for_events when one arrives. Each write tool takes an optional actor argument, your agent name for that call. A coordinator passes actor on its own writes and gives only that name in exclude_actors. To give a task to a worker, a coordinator calls update_task with assignee agent and assignee_name set to the name of the worker. A move to blocked, in_review or done clears assignee_name. An agent that uses the kanban CLI sets the environment variable KANBAN_ACTOR to NAME, agent or agent:NAME."
 
 func listTools(t *testing.T, cs *mcp.ClientSession) map[string]*mcp.Tool {
 	t.Helper()
@@ -102,25 +102,46 @@ func TestListToolsAndAnnotations(t *testing.T) {
 		t.Fatal("check_items description does not state the blocked rule")
 	}
 	for _, name := range []string{"list_tasks", "create_task", "update_task"} {
-		if !strings.Contains(tools[name].Description, "assignee") {
-			t.Fatalf("%s description does not mention assignee: %q", name, tools[name].Description)
-		}
 		props, _ := tools[name].InputSchema.(map[string]any)["properties"].(map[string]any)
-		if _, ok := props["assignee"]; !ok {
-			t.Fatalf("%s input schema has no assignee property", name)
+		for _, prop := range []string{"assignee", "assignee_name"} {
+			if !strings.Contains(tools[name].Description, prop) {
+				t.Fatalf("%s description does not mention %s: %q", name, prop, tools[name].Description)
+			}
+			if _, ok := props[prop]; !ok {
+				t.Fatalf("%s input schema has no %s property", name, prop)
+			}
 		}
 	}
-	if desc := tools["list_tasks"].Description; !strings.Contains(desc, "lists your queue") {
-		t.Fatalf("list_tasks description does not name the agent queue: %q", desc)
+	// list_tasks states the three assignee_name forms and that assignee agent lists all agent tasks.
+	// assignee agent is not the queue of the agent.
+	listTasks := tools["list_tasks"]
+	for _, want := range []string{"`none`", "empty", "all agent tasks"} {
+		if !strings.Contains(listTasks.Description, want) {
+			t.Fatalf("list_tasks description does not contain %q: %q", want, listTasks.Description)
+		}
+	}
+	assignee, _ := listTasks.InputSchema.(map[string]any)["properties"].(map[string]any)["assignee"].(map[string]any)
+	for _, text := range []string{listTasks.Description, fmt.Sprint(assignee["description"])} {
+		if strings.Contains(text, "lists your queue") {
+			t.Fatalf("list_tasks text names assignee agent as the queue: %q", text)
+		}
 	}
 	// One sentence states that get_task returns the description.
-	if desc := tools["list_tasks"].Description; !slices.ContainsFunc(strings.Split(desc, ". "), func(s string) bool {
-		return strings.Contains(s, "get_task") && strings.Contains(s, "description")
-	}) {
+	if desc := listTasks.Description; !hasSentence(desc, "get_task", "description") {
 		t.Fatalf("list_tasks description does not state that get_task returns the description: %q", desc)
 	}
 	if desc := tools["move_task"].Description; !strings.Contains(desc, "assigns the task to the user") {
 		t.Fatalf("move_task description does not state the hand-back: %q", desc)
+	}
+	// A name needs assignee agent. update_task clears it with an empty value, and the hand-back clears it.
+	for name, words := range map[string][]string{
+		"create_task": {"assignee_name", "agent"},
+		"update_task": {"assignee_name", "empty", "clear"},
+		"move_task":   {"assignee_name", "clear"},
+	} {
+		if desc := tools[name].Description; !hasSentence(desc, words...) {
+			t.Fatalf("%s description has no sentence with %q: %q", name, words, desc)
+		}
 	}
 	for _, want := range []string{"states the fact", "unpin or merge", "source link"} {
 		if desc := tools["save_project_note"].Description; !strings.Contains(desc, want) {
@@ -150,6 +171,18 @@ func TestListToolsAndAnnotations(t *testing.T) {
 	if noteID["description"] == nil {
 		t.Fatal("delete_project_note note_id has no description")
 	}
+}
+
+// hasSentence reports whether one sentence of desc contains all words.
+func hasSentence(desc string, words ...string) bool {
+	return slices.ContainsFunc(strings.Split(desc, ". "), func(s string) bool {
+		for _, w := range words {
+			if !strings.Contains(s, w) {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // requiredInputs lists the required input properties of each tool. All other properties are optional.
@@ -341,6 +374,77 @@ func TestToolInputSemantics(t *testing.T) {
 	}
 }
 
+// worker is a worker agent name for assignee_name.
+const worker = "worker-k31"
+
+// callNamed calls a tool that returns a task and checks its assignee and assignee_name.
+func callNamed(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any, assignee, name string) {
+	t.Helper()
+	m := structured[map[string]any](t, callOK(t, cs, tool, args))
+	if m["assignee"] != assignee || m["assignee_name"] != name {
+		t.Fatalf("%s(%v): assignee, assignee_name = %v, %v, want %q, %q", tool, args, m["assignee"], m["assignee_name"], assignee, name)
+	}
+}
+
+// listNamed calls list_tasks and returns one "key assignee_name" entry for each task.
+func listNamed(t *testing.T, cs *mcp.ClientSession, args map[string]any) []string {
+	t.Helper()
+	_, tasks := listTaskMaps(t, cs, args)
+	out := []string{}
+	for _, m := range tasks {
+		out = append(out, fmt.Sprintf("%v %v", m["key"], m["assignee_name"]))
+	}
+	return out
+}
+
+func TestAssigneeNameInputs(t *testing.T) {
+	_, cs := newSession(t)
+	callNamed(t, cs, "create_task", map[string]any{"title": "named", "assignee": "agent", "assignee_name": worker}, "agent", worker)
+	callNamed(t, cs, "create_task", map[string]any{"title": "agent", "assignee": "agent"}, "agent", "")
+	callNamed(t, cs, "create_task", map[string]any{"title": "user"}, "user", "")
+
+	// update_task sets the name. An omitted name does not change, and an empty name clears it.
+	callNamed(t, cs, "update_task", map[string]any{"task": "K-2", "assignee_name": "worker-k32"}, "agent", "worker-k32")
+	callNamed(t, cs, "update_task", map[string]any{"task": "K-2", "title": "agent 2"}, "agent", "worker-k32")
+	callNamed(t, cs, "update_task", map[string]any{"task": "K-2", "assignee_name": ""}, "agent", "")
+
+	for _, tc := range []struct {
+		args map[string]any
+		want []string
+	}{
+		{map[string]any{"assignee": "agent"}, []string{"K-1 " + worker, "K-2 "}},
+		{map[string]any{"assignee_name": "none"}, []string{"K-2 "}},
+		{map[string]any{"assignee_name": worker}, []string{"K-1 " + worker}},
+		{map[string]any{"assignee": "agent", "assignee_name": worker}, []string{"K-1 " + worker}},
+	} {
+		if got := listNamed(t, cs, tc.args); !slices.Equal(got, tc.want) {
+			t.Fatalf("list_tasks(%v) = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"create_task", map[string]any{"title": "x", "assignee_name": worker}},
+		{"create_task", map[string]any{"title": "x", "assignee": "user", "assignee_name": worker}},
+		{"update_task", map[string]any{"task": "K-3", "assignee_name": worker}},
+		{"update_task", map[string]any{"task": "K-1", "assignee": "user", "assignee_name": worker}},
+		{"update_task", map[string]any{"task": "K-2", "assignee_name": "agent:w1"}},
+		{"update_task", map[string]any{"task": "K-2", "assignee_name": "none"}},
+		{"list_tasks", map[string]any{"assignee": "user", "assignee_name": worker}},
+		{"list_tasks", map[string]any{"assignee_name": "Worker"}},
+	} {
+		if msg := callErr(t, cs, tc.tool, tc.args); !strings.Contains(msg, "assignee_name") {
+			t.Fatalf("%s(%v): error text %q does not name assignee_name", tc.tool, tc.args, msg)
+		}
+	}
+	// The failed writes did not change the tasks.
+	if got, want := listNamed(t, cs, map[string]any{}), []string{"K-1 " + worker, "K-2 ", "K-3 "}; !slices.Equal(got, want) {
+		t.Fatalf("list_tasks = %q, want %q", got, want)
+	}
+}
+
 // save_checklist on an existing checklist keeps the fields that the call leaves out.
 func TestSaveChecklistEditKeepsOmittedFields(t *testing.T) {
 	_, cs := newSession(t)
@@ -483,7 +587,7 @@ func TestSaveEntityWithoutName(t *testing.T) {
 }
 
 // summaryKeys are the keys of a task in a list_tasks result.
-var summaryKeys = []string{"assignee", "checklist_progress", "comment_count", "completed_at", "id", "key", "labels", "links", "position", "project", "status", "title"}
+var summaryKeys = []string{"assignee", "assignee_name", "checklist_progress", "comment_count", "completed_at", "id", "key", "labels", "links", "position", "project", "status", "title"}
 
 // createFullTask creates a task with the project, two labels, two links and the description.
 // The project must exist.
@@ -522,6 +626,9 @@ func TestListTasksSummaryKeys(t *testing.T) {
 	slices.Sort(keys)
 	if !slices.Equal(keys, summaryKeys) {
 		t.Fatalf("list_tasks keys = %v, want %v", keys, summaryKeys)
+	}
+	if got["assignee_name"] != "" {
+		t.Fatalf("assignee_name = %#v, want an empty string", got["assignee_name"])
 	}
 	if got["project"] != "Kanban" {
 		t.Fatalf("project = %#v, want the name Kanban", got["project"])

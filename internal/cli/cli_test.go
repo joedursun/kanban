@@ -3,7 +3,9 @@ package cli_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,6 +139,60 @@ func TestTaskCommands(t *testing.T) {
 	// Text output is free form and not checked, but it must not fail.
 	c.ok("task", "list")
 	c.ok("task", "show", "K-2")
+}
+
+// wantNamed runs a command that prints a task and checks its assignee and assignee_name.
+func (c *cliEnv) wantNamed(assignee, name string, args ...string) {
+	c.t.Helper()
+	m := runJSON[map[string]any](c, args...)
+	if m["assignee"] != assignee || m["assignee_name"] != name {
+		c.t.Fatalf("kanban %s: assignee, assignee_name = %v, %v, want %q, %q", strings.Join(args, " "), m["assignee"], m["assignee_name"], assignee, name)
+	}
+}
+
+// listNamed runs task list with args and returns one "key assignee_name" entry for each task.
+func (c *cliEnv) listNamed(args ...string) []string {
+	c.t.Helper()
+	out := []string{}
+	for _, m := range runJSON[map[string][]map[string]any](c, append([]string{"task", "list"}, args...)...)["tasks"] {
+		out = append(out, fmt.Sprintf("%v %v", m["key"], m["assignee_name"]))
+	}
+	return out
+}
+
+func TestTaskAssigneeName(t *testing.T) {
+	c := newCLI(t)
+	c.wantNamed("agent", parityWorker, "task", "add", "Named", "-a", "agent", "--assignee-name", parityWorker)
+	c.wantNamed("agent", "", "task", "add", "Plain", "-a", "agent")
+
+	// task assign sets the name only when the flag is given. An empty flag value clears it.
+	c.wantNamed("agent", parityWorker, "task", "assign", "K-2", "agent", "--assignee-name", parityWorker)
+	c.wantNamed("agent", parityWorker, "task", "assign", "K-2", "agent")
+	c.wantNamed("agent", "", "task", "assign", "K-2", "agent", "--assignee-name", "")
+
+	if got, want := c.listNamed("--assignee-name", "none"), []string{"K-2 "}; !slices.Equal(got, want) {
+		t.Fatalf("task list --assignee-name none = %q, want %q", got, want)
+	}
+	if got, want := c.listNamed("--assignee-name", parityWorker), []string{"K-1 " + parityWorker}; !slices.Equal(got, want) {
+		t.Fatalf("task list --assignee-name %s = %q, want %q", parityWorker, got, want)
+	}
+
+	// The text output shows the name after the assignee.
+	named := "agent " + parityWorker
+	if out := c.ok("task", "show", "K-1"); !strings.Contains(out, "assignee: "+named) {
+		t.Fatalf("task show does not print %q:\n%s", named, out)
+	}
+	if out := c.ok("task", "list"); !strings.Contains(out, named) {
+		t.Fatalf("task list does not print %q:\n%s", named, out)
+	}
+
+	// An assignment to the user clears the name.
+	c.wantNamed("user", "", "task", "assign", "K-1", "user")
+
+	// A name needs the assignee agent.
+	if code, stdout, _ := c.run("task", "add", "x", "--assignee-name", parityWorker); code != 1 || stdout != "" {
+		t.Fatalf("task add --assignee-name with no -a: exit %d, stdout %q, want exit 1 and no output", code, stdout)
+	}
 }
 
 // indentOf returns the leading spaces and tabs of the first line that contains s.
