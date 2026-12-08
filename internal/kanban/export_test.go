@@ -37,3 +37,6 @@ func SetPruneInterval(s *Service, d time.Duration) { s.pruneEvery = d }
 
 // SetPruneHook sets a func that runs after each prune batch.
 func SetPruneHook(s *Service, fn func()) { s.pruneHook = fn }
+
+// SetEventsHook sets a func that runs in Events after the head read and before the row read.
+func SetEventsHook(s *Service, fn func()) { s.eventsHook = fn }

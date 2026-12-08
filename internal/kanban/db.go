@@ -29,8 +29,10 @@ type Service struct {
 	// pruneBatch and pruneEvery are 0 for defaultPruneBatch and PruneInterval. Tests set them.
 	pruneBatch int
 	pruneEvery time.Duration
-	// pruneHook runs after each prune batch. It is nil outside tests.
-	pruneHook func()
+	// pruneHook runs after each prune batch. eventsHook runs in Events between the head read and
+	// the row read. Both are nil outside tests.
+	pruneHook  func()
+	eventsHook func()
 }
 
 type options struct {

@@ -113,6 +113,9 @@ func (s *Service) Events(ctx context.Context, in EventsInput) (EventsResult, err
 			return err
 		}
 		res.HeadSeq = head
+		if s.eventsHook != nil {
+			s.eventsHook()
+		}
 		res.Head = formatCursor(res.Epoch, head)
 		start := head
 		switch {
