@@ -19,6 +19,10 @@ func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, e
 		if err != nil {
 			return 0, err
 		}
+		var assignee Author
+		if err := tx.QueryRowContext(ctx, "SELECT assignee FROM tasks WHERE id = ?", id).Scan(&assignee); err != nil {
+			return 0, err
+		}
 		to := cmp.Or(in.Status, from)
 		if err := checkStatus(to); err != nil {
 			return 0, err
@@ -38,7 +42,11 @@ func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, e
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE tasks SET status = ?, position = 0, completed_at = ?, updated_at = ?, "+setAssignee+" WHERE id = ?",
 				Done, completed, now, handBack, AuthorUser, id)
-			return id, err
+			if err != nil {
+				return 0, err
+			}
+			emitMove(tx, id, from, pos, to, 0, handBack, assignee)
+			return id, nil
 		}
 
 		anchor, after := in.BeforeID, false
@@ -76,8 +84,34 @@ func (s *Service) MoveTask(ctx context.Context, id int64, in MoveInput) (Task, e
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE tasks SET status = ?, position = ?, completed_at = NULL, updated_at = ?, "+setAssignee+" WHERE id = ?",
 			to, target, now, handBack, AuthorUser, id)
-		return id, err
+		if err != nil {
+			return 0, err
+		}
+		emitMove(tx, id, from, pos, to, target, handBack, assignee)
+		return id, nil
 	})
+}
+
+// emitMove emits task.moved for a status change or task.reordered for a new position in the column.
+// A hand-back from the agent adds task.assigned.
+func emitMove(tx *txn, id int64, from Status, fromPos int, to Status, toPos int, handBack bool, assignee Author) {
+	switch {
+	case from != to:
+		tx.emit(EventTaskMoved, onTask(id), payload{
+			"from": payload{"status": from, "position": fromPos},
+			"to":   payload{"status": to, "position": toPos},
+		})
+	case fromPos != toPos:
+		tx.emit(EventTaskReordered, onTask(id), payload{"status": to, "from_position": fromPos, "to_position": toPos})
+	}
+	if handBack && assignee != AuthorUser {
+		emitAssigned(tx, id, assignee, AuthorUser, "hand_back")
+	}
+}
+
+// emitAssigned emits task.assigned. reason is "set" or "hand_back".
+func emitAssigned(tx *txn, id int64, from, to Author, reason string) {
+	tx.emit(EventTaskAssigned, onTask(id), payload{"from": from, "to": to, "reason": reason})
 }
 
 // taskPlace returns the status, the position, and completed_at of a task.

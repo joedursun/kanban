@@ -2,8 +2,10 @@ package kanban
 
 import (
 	"context"
+	"database/sql"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -34,8 +36,41 @@ func ParseLink(s string) (Link, error) {
 	}
 }
 
-// setTaskLinks replaces the links of a task.
+// setTaskLinks replaces the links of a task and emits task.links_changed when the list changes.
 func setTaskLinks(ctx context.Context, tx *txn, taskID int64, inputs []string) error {
+	before, err := taskLinks(ctx, tx, taskID)
+	if err != nil {
+		return err
+	}
+	if err := writeTaskLinks(ctx, tx, taskID, inputs); err != nil {
+		return err
+	}
+	after, err := taskLinks(ctx, tx, taskID)
+	if err != nil || slices.Equal(before, after) {
+		return err
+	}
+	p := payload{}
+	cutList(p, "from", before)
+	cutList(p, "to", after)
+	tx.emit(EventTaskLinksChanged, onTask(taskID), p)
+	return nil
+}
+
+// taskLinks returns the links of a task in stored order.
+func taskLinks(ctx context.Context, tx *txn, taskID int64) ([]Link, error) {
+	links := []Link{}
+	err := eachRow(ctx, tx, "SELECT kind, label, url FROM task_links WHERE task_id = ? ORDER BY position", []any{taskID},
+		func(rows *sql.Rows) error {
+			var l Link
+			err := rows.Scan(&l.Kind, &l.Label, &l.URL)
+			links = append(links, l)
+			return err
+		})
+	return links, err
+}
+
+// writeTaskLinks replaces the links of a task.
+func writeTaskLinks(ctx context.Context, tx *txn, taskID int64, inputs []string) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM task_links WHERE task_id = ?", taskID); err != nil {
 		return err
 	}
