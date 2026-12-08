@@ -83,7 +83,7 @@ func (et entityTable) list(ctx context.Context, db *sql.DB) ([]entity, error) {
 	return out, rows.Err()
 }
 
-func (et entityTable) get(ctx context.Context, tx *sql.Tx, where string, arg any) (entity, bool, error) {
+func (et entityTable) get(ctx context.Context, tx *txn, where string, arg any) (entity, bool, error) {
 	e, err := scanEntity(tx.QueryRowContext(ctx, et.selectSQL()+where, arg))
 	if err == sql.ErrNoRows {
 		return e, false, nil
@@ -92,12 +92,12 @@ func (et entityTable) get(ctx context.Context, tx *sql.Tx, where string, arg any
 }
 
 // byName looks up an entity by name, ignoring case.
-func (et entityTable) byName(ctx context.Context, tx *sql.Tx, name string) (entity, bool, error) {
+func (et entityTable) byName(ctx context.Context, tx *txn, name string) (entity, bool, error) {
 	return et.get(ctx, tx, "WHERE e.name = ?", strings.TrimSpace(name))
 }
 
 // find resolves a reference. An all-digit ref that is an existing id wins over a name.
-func (et entityTable) find(ctx context.Context, tx *sql.Tx, ref string) (entity, error) {
+func (et entityTable) find(ctx context.Context, tx *txn, ref string) (entity, error) {
 	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
 		if e, ok, err := et.get(ctx, tx, "WHERE e.id = ?", id); ok || err != nil {
 			return e, err
@@ -111,7 +111,7 @@ func (et entityTable) find(ctx context.Context, tx *sql.Tx, ref string) (entity,
 }
 
 // save creates an entity when id is 0 and updates it otherwise. An empty name or color keeps the old value.
-func (et entityTable) save(ctx context.Context, tx *sql.Tx, now string, id int64, name, color string) (entity, error) {
+func (et entityTable) save(ctx context.Context, tx *txn, now string, id int64, name, color string) (entity, error) {
 	name = strings.TrimSpace(name)
 	if digitsRE.MatchString(name) || strings.EqualFold(name, noneRef) {
 		return entity{}, invalid("name", "%s name %q is not allowed, because it reads as an id or as %q", et.kind, name, noneRef)
@@ -161,7 +161,7 @@ func (et entityTable) save(ctx context.Context, tx *sql.Tx, now string, id int64
 	return e, err
 }
 
-func (et entityTable) delete(ctx context.Context, tx *sql.Tx, id int64) error {
+func (et entityTable) delete(ctx context.Context, tx *txn, id int64) error {
 	res, err := tx.ExecContext(ctx, "DELETE FROM "+et.table+" WHERE id = ?", id)
 	if err != nil {
 		return err

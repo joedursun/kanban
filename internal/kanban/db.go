@@ -282,7 +282,7 @@ func migrationNumber(name string) (int, error) {
 
 // inTx runs fn in one write transaction and commits when fn returns nil.
 // It returns an invalid error before the transaction when the actor of ctx is not valid.
-func (s *Service) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+func (s *Service) inTx(ctx context.Context, fn func(tx *txn) error) error {
 	a := ActorFrom(ctx)
 	if err := a.Validate(); err != nil {
 		return err
@@ -294,26 +294,36 @@ func (s *Service) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 }
 
 // readTx runs fn in one read transaction. It is a deferred BEGIN, so it does not take the write lock.
-func (s *Service) readTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+func (s *Service) readTx(ctx context.Context, fn func(tx *txn) error) error {
 	return s.runTx(ctx, &sql.TxOptions{ReadOnly: true}, fn)
 }
 
-func (s *Service) runTx(ctx context.Context, opts *sql.TxOptions, fn func(tx *sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, opts)
+// runTx runs fn in one transaction. When fn returns nil, it writes the events of fn and commits.
+func (s *Service) runTx(ctx context.Context, opts *sql.TxOptions, fn func(tx *txn) error) error {
+	sqlTx, err := s.db.BeginTx(ctx, opts)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer sqlTx.Rollback()
+	tx := &txn{Tx: sqlTx}
 	if err := fn(tx); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := s.flush(ctx, tx); err != nil {
+		return err
+	}
+	return sqlTx.Commit()
+}
+
+// querier is the read part of *sql.Tx and *txn.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 // taskTx runs fn in one transaction and returns the full task with the id that fn returns.
-func (s *Service) taskTx(ctx context.Context, fn func(tx *sql.Tx) (int64, error)) (Task, error) {
+func (s *Service) taskTx(ctx context.Context, fn func(tx *txn) (int64, error)) (Task, error) {
 	var task Task
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *txn) error {
 		id, err := fn(tx)
 		if err != nil {
 			return err

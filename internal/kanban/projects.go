@@ -2,7 +2,6 @@ package kanban
 
 import (
 	"context"
-	"database/sql"
 	"strings"
 )
 
@@ -24,7 +23,7 @@ func (s *Service) ListProjects(ctx context.Context) ([]Project, error) {
 // The description is stored without leading and trailing space. A nil description keeps the stored value.
 func (s *Service) SaveProject(ctx context.Context, in ProjectInput) (Project, error) {
 	var p Project
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *txn) error {
 		var desc string
 		if in.Description != nil {
 			desc = strings.TrimSpace(*in.Description)
@@ -50,13 +49,13 @@ func (s *Service) SaveProject(ctx context.Context, in ProjectInput) (Project, er
 
 // DeleteProject keeps the tasks and clears their project.
 func (s *Service) DeleteProject(ctx context.Context, id int64) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error { return projectTable.delete(ctx, tx, id) })
+	return s.inTx(ctx, func(tx *txn) error { return projectTable.delete(ctx, tx, id) })
 }
 
 // FindProject resolves an id or a name.
 func (s *Service) FindProject(ctx context.Context, ref string) (Project, error) {
 	var p Project
-	err := s.readTx(ctx, func(tx *sql.Tx) error {
+	err := s.readTx(ctx, func(tx *txn) error {
 		e, err := projectTable.find(ctx, tx, ref)
 		p = toProject(e)
 		return err
