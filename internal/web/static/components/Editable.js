@@ -37,6 +37,13 @@ function caretOffset(el, value) {
   return at;
 }
 
+// keepScroll reads the scroll position of each ancestor of el. The returned function restores them.
+function keepScroll(el) {
+  const tops = [];
+  for (let p = el.parentElement; p; p = p.parentElement) tops.push([p, p.scrollTop]);
+  return () => tops.forEach(([p, top]) => p.scrollTop !== top && (p.scrollTop = top));
+}
+
 // A click starts the edit with the cursor at the click position. A drag selects the shown text and starts no edit.
 // Enter saves (Cmd or Ctrl+Enter when multiline), blur saves, and Escape cancels.
 // Empty text is not saved unless allowEmpty is set. rows is the textarea height when multiline.
@@ -52,6 +59,9 @@ export function Editable({ value, onSave, multiline, rows = 6, allowEmpty, maxLe
   const saveAfter = useRef(false);
   // caret is the cursor index at the start of the edit. null selects all text.
   const caret = useRef(null);
+  // view is the element that shows the text. restoreScroll holds the scroll positions at the start of the edit.
+  const view = useRef();
+  const restoreScroll = useRef(null);
   const put = (text) => {
     session.current.text = text;
     setDraft(text);
@@ -73,15 +83,23 @@ export function Editable({ value, onSave, multiline, rows = 6, allowEmpty, maxLe
     }
   }, [draft !== null]);
   // The textarea is as high as its text, so the cursor is in view and the text does not scroll.
+  // The measurement makes the textarea short for a moment, and the focus can scroll the page.
+  // Thus the ancestors get their scroll positions back.
   useEffect(() => {
     const el = ref.current;
-    if (draft === null || !multiline) return;
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+    if (draft === null) return;
+    const restore = restoreScroll.current ?? keepScroll(el);
+    restoreScroll.current = null;
+    if (multiline) {
+      el.style.height = 'auto';
+      el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+    }
+    restore();
   }, [draft]);
 
   const begin = (at = null) => {
     caret.current = at;
+    restoreScroll.current = view.current && keepScroll(view.current);
     session.current = { value, onSave, text: value };
     setDraft(value);
   };
@@ -124,7 +142,7 @@ export function Editable({ value, onSave, multiline, rows = 6, allowEmpty, maxLe
 
   if (draft === null) {
     const empty = !value;
-    return html`<div class=${`editable ${cls} ${empty ? 'placeholder' : ''}`} tabindex="0" ...${attachProps}
+    return html`<div class=${`editable ${cls} ${empty ? 'placeholder' : ''}`} tabindex="0" ref=${view} ...${attachProps}
       onClick=${(e) => getSelection().isCollapsed && begin(caretOffset(e.currentTarget, value))}
       onKeyDown=${(e) => e.key === 'Enter' && (e.preventDefault(), begin())}>${empty ? placeholder : render ? render(value) : value}</div>`;
   }
