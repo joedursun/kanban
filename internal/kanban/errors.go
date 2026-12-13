@@ -6,9 +6,10 @@ import (
 )
 
 const (
-	CodeInvalid  = "invalid"
-	CodeNotFound = "not_found"
-	CodeConflict = "conflict"
+	CodeInvalid   = "invalid"
+	CodeNotFound  = "not_found"
+	CodeConflict  = "conflict"
+	CodeForbidden = "forbidden"
 )
 
 // Error is an error that callers can show to the user.
@@ -44,6 +45,10 @@ func conflict(format string, args ...any) *Error {
 	return &Error{Code: CodeConflict, Message: fmt.Sprintf(format, args...)}
 }
 
+func forbidden(format string, args ...any) *Error {
+	return &Error{Code: CodeForbidden, Message: fmt.Sprintf(format, args...)}
+}
+
 // checkStatus returns an invalid error that lists the valid statuses when s is unknown.
 func checkStatus(s Status) error {
 	if s.Valid() {
@@ -56,6 +61,32 @@ func checkStatus(s Status) error {
 func checkActor(field string, a Author) error {
 	if a != AuthorUser && a != AuthorAgent {
 		return invalid(field, "unknown %s %q, valid %ss: %s, %s", field, a, field, AuthorUser, AuthorAgent)
+	}
+	return nil
+}
+
+// checkAssigneeName returns an invalid error for field assignee_name when name is not a valid worker name
+// for the assignee. "" is always valid. A name needs assignee agent.
+func checkAssigneeName(assignee Author, name string) error {
+	if name == "" {
+		return nil
+	}
+	if err := needsAgent(assignee, name); err != nil {
+		return err
+	}
+	switch {
+	case name == string(AuthorUser) || name == DefaultAgentName || name == noneRef:
+		return invalid("assignee_name", "assignee_name %q is reserved, reserved values: %s, %s, %s", name, AuthorUser, DefaultAgentName, noneRef)
+	case !actorName.MatchString(name):
+		return invalid("assignee_name", "invalid assignee_name %q, a name must match %s", name, actorName)
+	}
+	return nil
+}
+
+// needsAgent returns an invalid error for field assignee_name when assignee is not agent.
+func needsAgent(assignee Author, name string) error {
+	if assignee != AuthorAgent {
+		return invalid("assignee_name", "assignee_name %q needs assignee %s, not %q", name, AuthorAgent, assignee)
 	}
 	return nil
 }

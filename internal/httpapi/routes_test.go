@@ -70,6 +70,40 @@ func wantTaskList(t *testing.T, data []byte) []kanban.Task {
 	return out
 }
 
+// worker is a worker agent name for assignee_name.
+const worker = "worker-k31"
+
+// wantNamed checks the assignee and assignee_name of a task body.
+func wantNamed(t *testing.T, data []byte, assignee, name string) {
+	t.Helper()
+	m := object(t, data)
+	if m["assignee"] != assignee || m["assignee_name"] != name {
+		t.Fatalf("assignee, assignee_name = %v, %v, want %q, %q", m["assignee"], m["assignee_name"], assignee, name)
+	}
+}
+
+// wantListedNames checks a task list body. want has one "key name" entry for each task, in order.
+func wantListedNames(t *testing.T, data []byte, want ...string) {
+	t.Helper()
+	wantTaskList(t, data)
+	var got []string
+	for _, v := range object(t, data)["tasks"].([]any) {
+		m := v.(map[string]any)
+		got = append(got, fmt.Sprintf("%v %v", m["key"], m["assignee_name"]))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("tasks = %q, want %q", got, want)
+	}
+}
+
+// wantInvalidField checks a 400 invalid error with the given field.
+func wantInvalidField(t *testing.T, r response, field string) {
+	t.Helper()
+	if e := wantError(t, r, 400, kanban.CodeInvalid); e.Error.Field != field {
+		t.Fatalf("field = %q, want %s", e.Error.Field, field)
+	}
+}
+
 // commentKeys are the keys of a reply. A thread also has "replies".
 var commentKeys = []string{"id", "author", "body", "created_at", "edited_at"}
 
@@ -238,9 +272,7 @@ func TestRoutes(t *testing.T) {
 			}
 		}},
 		{"create task bad assignee", "POST", "/api/tasks", map[string]any{"title": "x", "assignee": "bot"}, 400, func(t *testing.T, r response) {
-			if e := wantError(t, r, 400, kanban.CodeInvalid); e.Error.Field != "assignee" {
-				t.Fatalf("field = %q, want assignee", e.Error.Field)
-			}
+			wantInvalidField(t, r, "assignee")
 		}},
 		{"list tasks", "GET", "/api/tasks", nil, 200, func(t *testing.T, r response) {
 			if got := wantTaskList(t, r.body); len(got) != 2 || got[0].ID != tid {
@@ -298,14 +330,37 @@ func TestRoutes(t *testing.T) {
 			}
 		}},
 		{"list tasks bad assignee", "GET", "/api/tasks?assignee=bot", nil, 400, func(t *testing.T, r response) {
-			if e := wantError(t, r, 400, kanban.CodeInvalid); e.Error.Field != "assignee" {
-				t.Fatalf("field = %q, want assignee", e.Error.Field)
-			}
+			wantInvalidField(t, r, "assignee")
 		}},
 		{"patch task bad assignee", "PATCH", fmt.Sprintf("/api/tasks/%d", tid), map[string]any{"assignee": "bot"}, 400, func(t *testing.T, r response) {
-			if e := wantError(t, r, 400, kanban.CodeInvalid); e.Error.Field != "assignee" {
-				t.Fatalf("field = %q, want assignee", e.Error.Field)
+			wantInvalidField(t, r, "assignee")
+		}},
+		// K-1 is agent with no name and K-2 is user. K-3 is agent/worker-k31.
+		{"create task assignee name", "POST", "/api/tasks", map[string]any{"title": "Named", "assignee": "agent", "assignee_name": worker}, 201, func(t *testing.T, r response) {
+			if task := wantTask(t, r.body, true); task.Key != "K-3" {
+				t.Fatalf("key = %q, want K-3", task.Key)
 			}
+			wantNamed(t, r.body, "agent", worker)
+		}},
+		{"create task name without agent", "POST", "/api/tasks", map[string]any{"title": "x", "assignee_name": worker}, 400, func(t *testing.T, r response) {
+			wantInvalidField(t, r, "assignee_name")
+		}},
+		{"list tasks by assignee name", "GET", "/api/tasks?assignee_name=" + worker, nil, 200, func(t *testing.T, r response) {
+			wantListedNames(t, r.body, "K-3 "+worker)
+		}},
+		{"list tasks assignee name none", "GET", "/api/tasks?assignee_name=none", nil, 200, func(t *testing.T, r response) {
+			wantListedNames(t, r.body, "K-1 ")
+		}},
+		{"list tasks bad assignee name", "GET", "/api/tasks?assignee_name=agent", nil, 400, func(t *testing.T, r response) {
+			wantInvalidField(t, r, "assignee_name")
+		}},
+		{"patch task assignee name", "PATCH", fmt.Sprintf("/api/tasks/%d", tid), map[string]any{"assignee_name": worker}, 200, func(t *testing.T, r response) {
+			wantTask(t, r.body, true)
+			wantNamed(t, r.body, "agent", worker)
+		}},
+		{"patch task clear assignee name", "PATCH", fmt.Sprintf("/api/tasks/%d", tid), map[string]any{"assignee_name": ""}, 200, func(t *testing.T, r response) {
+			wantTask(t, r.body, true)
+			wantNamed(t, r.body, "agent", "")
 		}},
 		{"move task", "POST", fmt.Sprintf("/api/tasks/%d/move", tid), map[string]any{"status": "in_progress"}, 200, func(t *testing.T, r response) {
 			if task := wantTask(t, r.body, true); task.Status != kanban.InProgress || task.Assignee != kanban.AuthorAgent {

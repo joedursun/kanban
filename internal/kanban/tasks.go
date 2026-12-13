@@ -18,7 +18,7 @@ var statusRank = func() string {
 	return b.String() + " END"
 }()
 
-const taskSelect = `SELECT t.id, t.title, t.description, t.status, t.assignee, t.position, t.created_at, t.updated_at,
+const taskSelect = `SELECT t.id, t.title, t.description, t.status, t.assignee, t.assignee_name, t.position, t.created_at, t.updated_at,
   t.completed_at, p.id, p.name, p.color
 FROM tasks t LEFT JOIN projects p ON p.id = t.project_id`
 
@@ -26,10 +26,10 @@ FROM tasks t LEFT JOIN projects p ON p.id = t.project_id`
 var taskOrder = " ORDER BY " + statusRank +
 	", CASE WHEN t.status = 'done' THEN t.completed_at END DESC, t.position, t.id DESC"
 
-// ListTasks returns task summaries with no checklists, sorted by status order, then position.
+// ListTasks returns tasks with no checklists or comments, sorted by status order, then position.
 func (s *Service) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	var tasks []Task
-	err := s.readTx(ctx, func(tx *sql.Tx) error {
+	err := s.readTx(ctx, func(tx *txn) error {
 		where, args, err := s.filterSQL(ctx, tx, f)
 		if err != nil {
 			return err
@@ -41,7 +41,7 @@ func (s *Service) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 }
 
 // filterSQL turns a filter into a WHERE expression on tasks t.
-func (s *Service) filterSQL(ctx context.Context, tx *sql.Tx, f TaskFilter) (string, []any, error) {
+func (s *Service) filterSQL(ctx context.Context, tx *txn, f TaskFilter) (string, []any, error) {
 	conds := []string{"1"}
 	var args []any
 	add := func(cond string, a ...any) {
@@ -72,6 +72,21 @@ func (s *Service) filterSQL(ctx context.Context, tx *sql.Tx, f TaskFilter) (stri
 			return "", nil, err
 		}
 		add("t.assignee = ?", f.Assignee)
+	}
+	// The filter value none is not a valid name. It selects the agent tasks with no name.
+	if name := f.AssigneeName; name != "" {
+		assignee := cmp.Or(Author(f.Assignee), AuthorAgent)
+		if name == noneRef {
+			if err := needsAgent(assignee, name); err != nil {
+				return "", nil, err
+			}
+			add("t.assignee = ? AND t.assignee_name = ''", AuthorAgent)
+		} else {
+			if err := checkAssigneeName(assignee, name); err != nil {
+				return "", nil, err
+			}
+			add("t.assignee_name = ?", name)
+		}
 	}
 	if f.Project != "" {
 		id, err := resolveProject(ctx, tx, f.Project)
@@ -108,7 +123,7 @@ func (s *Service) filterSQL(ctx context.Context, tx *sql.Tx, f TaskFilter) (stri
 // GetTask returns one task with its checklists, comments and, for a task with a project, the project block.
 func (s *Service) GetTask(ctx context.Context, id int64) (Task, error) {
 	var task Task
-	err := s.readTx(ctx, func(tx *sql.Tx) (err error) {
+	err := s.readTx(ctx, func(tx *txn) (err error) {
 		if task, err = loadTask(ctx, tx, id); err != nil || task.Project == nil {
 			return err
 		}
@@ -119,7 +134,7 @@ func (s *Service) GetTask(ctx context.Context, id int64) (Task, error) {
 }
 
 func (s *Service) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		title, err := checkTitle(in.Title)
 		if err != nil {
 			return 0, err
@@ -130,6 +145,9 @@ func (s *Service) CreateTask(ctx context.Context, in CreateTaskInput) (Task, err
 		}
 		assignee := cmp.Or(in.Assignee, AuthorUser)
 		if err := checkActor("assignee", assignee); err != nil {
+			return 0, err
+		}
+		if err := checkAssigneeName(assignee, in.AssigneeName); err != nil {
 			return 0, err
 		}
 		projectID, err := resolveProject(ctx, tx, in.Project)
@@ -144,8 +162,8 @@ func (s *Service) CreateTask(ctx context.Context, in CreateTaskInput) (Task, err
 		} else if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM tasks WHERE status = ?", st).Scan(&pos); err != nil {
 			return 0, err
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (title, description, status, assignee, position, project_id, created_at, updated_at, completed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, pos, projectID, now, now, completed)
+		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (title, description, status, assignee, assignee_name, position, project_id, created_at, updated_at, completed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, in.AssigneeName, pos, projectID, now, now, completed)
 		if err != nil {
 			return 0, err
 		}
@@ -153,10 +171,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, pos, p
 		if err != nil {
 			return 0, err
 		}
-		if err := s.setTaskLabels(ctx, tx, id, in.Labels); err != nil {
+		if err := s.writeTaskLabels(ctx, tx, id, in.Labels); err != nil {
 			return 0, err
 		}
-		if err := setTaskLinks(ctx, tx, id, in.Links); err != nil {
+		if err := writeTaskLinks(ctx, tx, id, in.Links); err != nil {
 			return 0, err
 		}
 		for _, cl := range in.Checklists {
@@ -164,48 +182,80 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, pos, p
 				return 0, err
 			}
 		}
-		return id, nil
+		return id, emitCreated(ctx, tx, id, st, pos, assignee, in.AssigneeName, in.Description)
 	})
 }
 
 func (s *Service) UpdateTask(ctx context.Context, id int64, in UpdateTaskInput) (Task, error) {
-	return s.taskTx(ctx, func(tx *sql.Tx) (int64, error) {
+	return s.taskTx(ctx, func(tx *txn) (int64, error) {
 		if err := s.touch(ctx, tx, id); err != nil {
+			return 0, err
+		}
+		old, err := taskRow(ctx, tx, id)
+		if err != nil {
 			return 0, err
 		}
 		set := func(col string, v any) error {
 			_, err := tx.ExecContext(ctx, "UPDATE tasks SET "+col+" = ? WHERE id = ?", v, id)
 			return err
 		}
+		changes, ref := payload{}, onTask(id)
 		if in.Title != nil {
 			title, err := checkTitle(*in.Title)
 			if err != nil {
 				return 0, err
 			}
-			if err := set("title", title); err != nil {
-				return 0, err
+			if title != old.Title {
+				if err := set("title", title); err != nil {
+					return 0, err
+				}
+				changes["title"] = change(old.Title, title)
 			}
 		}
-		if in.Description != nil {
+		if in.Description != nil && *in.Description != old.Description {
 			if err := set("description", *in.Description); err != nil {
 				return 0, err
 			}
+			changes["description"] = textChange(old.Description, *in.Description)
 		}
 		if in.Project != nil {
-			projectID, err := resolveProject(ctx, tx, *in.Project)
+			p, err := lookupProject(ctx, tx, *in.Project)
 			if err != nil {
 				return 0, err
 			}
-			if err := set("project_id", projectID); err != nil {
-				return 0, err
+			if from, to := projectID(old.Project), projectID(p); !sameID(from, to) {
+				if err := set("project_id", to); err != nil {
+					return 0, err
+				}
+				changes["project"] = change(eventProject(old.Project), eventProject(p))
+				ref.PrevProjectID = from
 			}
 		}
-		if in.Assignee != nil {
-			if err := checkActor("assignee", *in.Assignee); err != nil {
+		if len(changes) > 0 {
+			tx.emit(EventTaskUpdated, ref, payload{"changes": changes})
+		}
+		if in.Assignee != nil || in.AssigneeName != nil {
+			assignee, name := old.Assignee, old.AssigneeName
+			if in.Assignee != nil {
+				if err := checkActor("assignee", *in.Assignee); err != nil {
+					return 0, err
+				}
+				assignee = *in.Assignee
+			}
+			// An omitted name stays, except that a task of the user has no name.
+			if in.AssigneeName != nil {
+				name = *in.AssigneeName
+			} else if assignee == AuthorUser {
+				name = ""
+			}
+			if err := checkAssigneeName(assignee, name); err != nil {
 				return 0, err
 			}
-			if err := set("assignee", *in.Assignee); err != nil {
-				return 0, err
+			if assignee != old.Assignee || name != old.AssigneeName {
+				if _, err := tx.ExecContext(ctx, "UPDATE tasks SET assignee = ?, assignee_name = ? WHERE id = ?", assignee, name, id); err != nil {
+					return 0, err
+				}
+				emitAssigned(tx, id, old.Assignee, assignee, old.AssigneeName, name, "set")
 			}
 		}
 		if in.Labels != nil {
@@ -222,21 +272,92 @@ func (s *Service) UpdateTask(ctx context.Context, id int64, in UpdateTaskInput) 
 	})
 }
 
+// DeleteTask deletes a task and emits task.deleted with a snapshot of the task.
 func (s *Service) DeleteTask(ctx context.Context, id int64) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error {
-		st, pos, _, err := taskPlace(ctx, tx, id)
+	return s.inTx(ctx, func(tx *txn) error {
+		task, err := taskRow(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		var checklists, attachments int
+		if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM checklists WHERE task_id = ?),
+  (SELECT count(*) FROM attachments WHERE task_id = ?)`, id, id).Scan(&checklists, &attachments); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM tasks WHERE id = ?", id); err != nil {
 			return err
 		}
-		return closeGap(ctx, tx, st, pos)
+		if err := closeGap(ctx, tx, task.Status, task.Position); err != nil {
+			return err
+		}
+		p := payload{"status": task.Status, "assignee": task.Assignee, "assignee_name": task.AssigneeName, "counts": payload{
+			"comments": task.CommentCount, "checklists": checklists, "items": task.ChecklistProgress.Total, "attachments": attachments,
+		}}
+		cutList(p, "labels", labelNamesOf(task.Labels))
+		tx.emit(EventTaskDeleted, onDeletedTask(task), p)
+		return nil
 	})
 }
 
+// emitCreated emits task.created with a snapshot of the new task. It emits no child events.
+func emitCreated(ctx context.Context, tx *txn, id int64, st Status, pos int, assignee Author, name, description string) error {
+	labels, err := taskLabelNames(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	links, err := taskLinks(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	cls, err := loadChecklists(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	snap := make([]payload, len(cls))
+	for i, cl := range cls {
+		items := make([]payload, len(cl.Items))
+		for j, it := range cl.Items {
+			items[j] = payload{"id": it.ID, "text": it.Text}
+		}
+		snap[i] = payload{"id": cl.ID, "title": cl.Title, "ordered": cl.Ordered}
+		cutList(snap[i], "items", items)
+	}
+	p := payload{"status": st, "position": pos, "assignee": assignee, "assignee_name": name}
+	cutText(p, "description", description)
+	cutList(p, "labels", labels)
+	cutList(p, "links", links)
+	cutList(p, "checklists", snap)
+	tx.emit(EventTaskCreated, onTask(id), p)
+	return nil
+}
+
+func labelNamesOf(labels []Label) []string {
+	out := make([]string, len(labels))
+	for i, l := range labels {
+		out[i] = l.Name
+	}
+	return out
+}
+
+func projectID(p *ProjectRef) *int64 {
+	if p == nil {
+		return nil
+	}
+	return &p.ID
+}
+
+func sameID(a, b *int64) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
+
+// eventProject is the {id, name} form of a project in a payload, or nil for no project.
+func eventProject(p *ProjectRef) any {
+	if p == nil {
+		return nil
+	}
+	return payload{"id": p.ID, "name": p.Name}
+}
+
 // touch sets updated_at of a task and returns not_found when it does not exist.
-func (s *Service) touch(ctx context.Context, tx *sql.Tx, id int64) error {
+func (s *Service) touch(ctx context.Context, tx *txn, id int64) error {
 	res, err := tx.ExecContext(ctx, "UPDATE tasks SET updated_at = ? WHERE id = ?", s.stamp(), id)
 	if err != nil {
 		return err
@@ -251,7 +372,7 @@ func (s *Service) touch(ctx context.Context, tx *sql.Tx, id int64) error {
 
 // touchOwner reads the task id of row id in table, and sets the task's updated_at.
 // what names the row in the not_found error.
-func (s *Service) touchOwner(ctx context.Context, tx *sql.Tx, table, what string, id int64) (int64, error) {
+func (s *Service) touchOwner(ctx context.Context, tx *txn, table, what string, id int64) (int64, error) {
 	var taskID int64
 	err := tx.QueryRowContext(ctx, "SELECT task_id FROM "+table+" WHERE id = ?", id).Scan(&taskID)
 	if err == sql.ErrNoRows {
@@ -274,19 +395,28 @@ func checkTitle(title string) (string, error) {
 }
 
 // resolveProject returns the project id for a ref, or nil for a ref that means no project.
-func resolveProject(ctx context.Context, tx *sql.Tx, ref string) (any, error) {
-	if ref = strings.TrimSpace(ref); ref == "" || ref == "0" || strings.EqualFold(ref, noneRef) {
-		return nil, nil
-	}
-	p, err := projectTable.find(ctx, tx, ref)
-	if err != nil {
+func resolveProject(ctx context.Context, tx *txn, ref string) (any, error) {
+	p, err := lookupProject(ctx, tx, ref)
+	if p == nil {
 		return nil, err
 	}
 	return p.ID, nil
 }
 
-// loadTask returns one task with its checklists and comments.
-func loadTask(ctx context.Context, tx *sql.Tx, id int64) (Task, error) {
+// lookupProject returns the project for a ref, or nil for a ref that means no project.
+func lookupProject(ctx context.Context, tx *txn, ref string) (*ProjectRef, error) {
+	if ref = strings.TrimSpace(ref); ref == "" || ref == "0" || strings.EqualFold(ref, noneRef) {
+		return nil, nil
+	}
+	e, err := projectTable.find(ctx, tx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return &ProjectRef{ID: e.ID, Name: e.Name, Color: e.Color}, nil
+}
+
+// taskRow returns one task with no checklists and no comments.
+func taskRow(ctx context.Context, tx *txn, id int64) (Task, error) {
 	tasks, err := queryTasks(ctx, tx, " WHERE t.id = ?", id)
 	if err != nil {
 		return Task{}, err
@@ -294,7 +424,15 @@ func loadTask(ctx context.Context, tx *sql.Tx, id int64) (Task, error) {
 	if len(tasks) == 0 {
 		return Task{}, taskNotFound(id)
 	}
-	task := tasks[0]
+	return tasks[0], nil
+}
+
+// loadTask returns one task with its checklists and comments.
+func loadTask(ctx context.Context, tx *txn, id int64) (Task, error) {
+	task, err := taskRow(ctx, tx, id)
+	if err != nil {
+		return Task{}, err
+	}
 	if task.Checklists, err = loadChecklists(ctx, tx, id); err != nil {
 		return Task{}, err
 	}
@@ -303,7 +441,7 @@ func loadTask(ctx context.Context, tx *sql.Tx, id int64) (Task, error) {
 }
 
 // queryTasks runs taskSelect with a suffix and fills labels, links, checklist progress, and comment counts.
-func queryTasks(ctx context.Context, tx *sql.Tx, suffix string, args ...any) ([]Task, error) {
+func queryTasks(ctx context.Context, tx *txn, suffix string, args ...any) ([]Task, error) {
 	rows, err := tx.QueryContext(ctx, taskSelect+suffix, args...)
 	if err != nil {
 		return nil, err
@@ -316,7 +454,7 @@ func queryTasks(ctx context.Context, tx *sql.Tx, suffix string, args ...any) ([]
 		var created, updated string
 		var completed, pName, pColor sql.NullString
 		var pID sql.NullInt64
-		if err := rows.Scan(&t.ID, &t.Title, &t.Description, &t.Status, &t.Assignee, &t.Position, &created, &updated,
+		if err := rows.Scan(&t.ID, &t.Title, &t.Description, &t.Status, &t.Assignee, &t.AssigneeName, &t.Position, &created, &updated,
 			&completed, &pID, &pName, &pColor); err != nil {
 			return nil, err
 		}
@@ -405,7 +543,7 @@ JOIN checklist_items i ON i.checklist_id = c.id WHERE c.task_id`+in+" GROUP BY c
 }
 
 // eachRow runs query and calls fn for each row.
-func eachRow(ctx context.Context, tx *sql.Tx, query string, args []any, fn func(*sql.Rows) error) error {
+func eachRow(ctx context.Context, tx querier, query string, args []any, fn func(*sql.Rows) error) error {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -417,4 +555,16 @@ func eachRow(ctx context.Context, tx *sql.Tx, query string, args []any, fn func(
 		}
 	}
 	return rows.Err()
+}
+
+// queryIDs runs query and returns the ids in its first column. The slice is never nil.
+func queryIDs(ctx context.Context, tx querier, query string, args ...any) ([]int64, error) {
+	ids := []int64{}
+	err := eachRow(ctx, tx, query, args, func(rows *sql.Rows) error {
+		var id int64
+		err := rows.Scan(&id)
+		ids = append(ids, id)
+		return err
+	})
+	return ids, err
 }

@@ -2,7 +2,6 @@ package kanban
 
 import (
 	"context"
-	"database/sql"
 	"strings"
 )
 
@@ -24,7 +23,7 @@ func (s *Service) ListProjects(ctx context.Context) ([]Project, error) {
 // The description is stored without leading and trailing space. A nil description keeps the stored value.
 func (s *Service) SaveProject(ctx context.Context, in ProjectInput) (Project, error) {
 	var p Project
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	err := s.inTx(ctx, func(tx *txn) error {
 		var desc string
 		if in.Description != nil {
 			desc = strings.TrimSpace(*in.Description)
@@ -32,7 +31,7 @@ func (s *Service) SaveProject(ctx context.Context, in ProjectInput) (Project, er
 				return err
 			}
 		}
-		e, err := projectTable.save(ctx, tx, s.stamp(), in.ID, in.Name, in.Color)
+		old, e, err := projectTable.save(ctx, tx, s.stamp(), in.ID, in.Name, in.Color)
 		if err != nil {
 			return err
 		}
@@ -42,21 +41,52 @@ func (s *Service) SaveProject(ctx context.Context, in ProjectInput) (Project, er
 			}
 			e.Description = desc
 		}
+		if in.ID == 0 {
+			d := payload{"name": e.Name, "color": e.Color}
+			cutText(d, "description", e.Description)
+			tx.emit(EventProjectCreated, onProject(e.ID), d)
+		} else if changes := entityChanges(old, e); len(changes) > 0 {
+			tx.emit(EventProjectUpdated, onProject(e.ID), payload{"changes": changes})
+		}
 		p = toProject(e)
 		return nil
 	})
 	return p, err
 }
 
-// DeleteProject keeps the tasks and clears their project.
+// DeleteProject keeps the tasks and clears their project. It emits project.deleted,
+// then task.updated for each task of the project in ascending id.
 func (s *Service) DeleteProject(ctx context.Context, id int64) error {
-	return s.inTx(ctx, func(tx *sql.Tx) error { return projectTable.delete(ctx, tx, id) })
+	return s.inTx(ctx, func(tx *txn) error {
+		taskIDs, err := queryIDs(ctx, tx, "SELECT id FROM tasks WHERE project_id = ? ORDER BY id", id)
+		if err != nil {
+			return err
+		}
+		var notes int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM project_notes WHERE project_id = ?", id).Scan(&notes); err != nil {
+			return err
+		}
+		e, err := projectTable.delete(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		p := payload{"name": e.Name, "note_count": notes}
+		cutList(p, "task_ids", taskIDs)
+		tx.emit(EventProjectDeleted, onProject(id), p)
+		changes := payload{"project": change(eventProject(&ProjectRef{ID: e.ID, Name: e.Name}), nil)}
+		for _, taskID := range taskIDs {
+			ref := onTask(taskID)
+			ref.PrevProjectID = &id
+			tx.emit(EventTaskUpdated, ref, payload{"changes": changes})
+		}
+		return nil
+	})
 }
 
 // FindProject resolves an id or a name.
 func (s *Service) FindProject(ctx context.Context, ref string) (Project, error) {
 	var p Project
-	err := s.readTx(ctx, func(tx *sql.Tx) error {
+	err := s.readTx(ctx, func(tx *txn) error {
 		e, err := projectTable.find(ctx, tx, ref)
 		p = toProject(e)
 		return err

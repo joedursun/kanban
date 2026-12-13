@@ -22,7 +22,7 @@ func (a *app) taskCmd() *cobra.Command {
 // printTask prints one task with its links, checklists, and comments.
 func (a *app) printTask(t kanban.Task) error {
 	return a.print(t, func(w io.Writer) {
-		fmt.Fprintf(w, "%s  %s\nstatus: %s\nassignee: %s\n", t.Key, t.Title, t.Status, t.Assignee)
+		fmt.Fprintf(w, "%s  %s\nstatus: %s\nassignee: %s\n", t.Key, t.Title, t.Status, assigneeText(t))
 		if t.Project != nil {
 			fmt.Fprintf(w, "project: %s\n", t.Project.Name)
 		}
@@ -129,6 +129,7 @@ func (a *app) taskAddCmd() *cobra.Command {
 	f.StringVarP(&status, "status", "s", "", "status (default todo)")
 	f.StringVarP(&in.Project, "project", "p", "", "project name or id")
 	f.StringVarP((*string)(&in.Assignee), "assignee", "a", "", "user (default) or agent")
+	f.StringVar(&in.AssigneeName, "assignee-name", "", "worker agent name; needs -a agent")
 	f.StringArrayVarP(&in.Labels, "label", "l", nil, "label name; repeat for more")
 	f.StringArrayVar(&in.Links, "link", nil, "pull request URL, ticket URL, ticket ID, or URL; repeat for more")
 	f.StringVarP(&in.Description, "description", "d", "", "description")
@@ -157,7 +158,7 @@ func (a *app) taskListCmd() *cobra.Command {
 					if t.Project != nil {
 						project = t.Project.Name
 					}
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", t.Key, t.Status, t.Assignee, project, t.Title)
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", t.Key, t.Status, assigneeText(t), project, t.Title)
 				}
 				tw.Flush()
 			})
@@ -169,6 +170,7 @@ func (a *app) taskListCmd() *cobra.Command {
 	fl.StringVarP(&f.Project, "project", "p", "", "project name or id; 0 or none for tasks with no project")
 	fl.StringArrayVarP(&f.Labels, "label", "l", nil, "label name or id; repeat to require more")
 	fl.StringVarP(&f.Assignee, "assignee", "a", "", "user or agent")
+	fl.StringVar(&f.AssigneeName, "assignee-name", "", "worker agent name; none for agent tasks with no name")
 	fl.StringVarP(&f.Query, "query", "q", "", "text in the title, description, key, or link labels")
 	return cmd
 }
@@ -212,15 +214,24 @@ func (a *app) taskMoveCmd() *cobra.Command {
 }
 
 func (a *app) taskAssignCmd() *cobra.Command {
-	return a.taskRefCmd("assign <task> <user|agent>", "Assign a task to the user or the agent", 2,
+	var name string
+	var cmd *cobra.Command
+	cmd = a.taskRefCmd("assign <task> <user|agent>", "Assign a task to the user or the agent", 2,
 		func(ctx context.Context, svc *kanban.Service, id int64, args []string) error {
 			assignee := kanban.Author(args[1])
-			t, err := svc.UpdateTask(ctx, id, kanban.UpdateTaskInput{Assignee: &assignee})
+			in := kanban.UpdateTaskInput{Assignee: &assignee}
+			// An omitted flag keeps the name. An empty value clears it.
+			if cmd.Flags().Changed("assignee-name") {
+				in.AssigneeName = &name
+			}
+			t, err := svc.UpdateTask(ctx, id, in)
 			if err != nil {
 				return err
 			}
 			return a.printTask(t)
 		})
+	cmd.Flags().StringVar(&name, "assignee-name", "", `worker agent name, needs agent; "" clears the name`)
+	return cmd
 }
 
 func (a *app) taskRmCmd() *cobra.Command {
@@ -232,4 +243,12 @@ func (a *app) taskRmCmd() *cobra.Command {
 			key := kanban.TaskKey(id)
 			return a.print(map[string]string{"deleted": key}, func(w io.Writer) { fmt.Fprintf(w, "deleted %s\n", key) })
 		})
+}
+
+// assigneeText is the assignee of a task, followed by the worker name when the task has one.
+func assigneeText(t kanban.Task) string {
+	if t.AssigneeName == "" {
+		return string(t.Assignee)
+	}
+	return string(t.Assignee) + " " + t.AssigneeName
 }

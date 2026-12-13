@@ -99,6 +99,47 @@ func TestCreateTaskAssignee(t *testing.T) {
 	}
 }
 
+// CreateTask stores assignee_name as given. A name needs assignee agent.
+func TestCreateTaskAssigneeName(t *testing.T) {
+	tests := []struct {
+		name  string
+		in    kanban.CreateTaskInput
+		field string // the field of the invalid error, or "" for success
+		want  assignment
+	}{
+		{"agent with name", kanban.CreateTaskInput{Assignee: kanban.AuthorAgent, AssigneeName: worker}, "", toWorker},
+		{"agent with no name", kanban.CreateTaskInput{Assignee: kanban.AuthorAgent}, "", toAgent},
+		{"user with no name", kanban.CreateTaskInput{Assignee: kanban.AuthorUser}, "", toUser},
+		// CreateTask does no hand-back.
+		{"blocked keeps name", kanban.CreateTaskInput{Status: kanban.Blocked, Assignee: kanban.AuthorAgent, AssigneeName: worker}, "", toWorker},
+		{"name with no assignee", kanban.CreateTaskInput{AssigneeName: worker}, "assignee_name", assignment{}},
+		{"name with user", kanban.CreateTaskInput{Assignee: kanban.AuthorUser, AssigneeName: worker}, "assignee_name", assignment{}},
+		{"none with agent", kanban.CreateTaskInput{Assignee: kanban.AuthorAgent, AssigneeName: "none"}, "assignee_name", assignment{}},
+		{"name with unknown assignee", kanban.CreateTaskInput{Assignee: "bot", AssigneeName: worker}, "assignee", assignment{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newService(t)
+			tt.in.Title = "t"
+			task, err := s.CreateTask(t.Context(), tt.in)
+			if tt.field != "" {
+				wantInvalidField(t, err, tt.field)
+				if tasks := mustList(t, s, kanban.TaskFilter{View: "all"}); len(tasks) != 0 {
+					t.Fatalf("failed create left %d tasks", len(tasks))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CreateTask(%+v): %v", tt.in, err)
+			}
+			wantAssignment(t, s, task, tt.want)
+			if tt.in.Status != "" && task.Status != tt.in.Status {
+				t.Fatalf("status = %q, want %q", task.Status, tt.in.Status)
+			}
+		})
+	}
+}
+
 func TestUnknownStatusMessage(t *testing.T) {
 	s := newService(t)
 	_, err := s.CreateTask(t.Context(), kanban.CreateTaskInput{Title: "x", Status: "x"})
@@ -244,6 +285,56 @@ func TestUpdateTask(t *testing.T) {
 	}
 	if got := mustGet(t, s, orig.ID); got.Assignee != kanban.AuthorAgent {
 		t.Fatalf("failed update changed the assignee to %q", got.Assignee)
+	}
+}
+
+// UpdateTask computes the resulting assignee and assignee_name from the input and the stored pair.
+func TestUpdateTaskAssigneeName(t *testing.T) {
+	tests := []struct {
+		name  string
+		start assignment
+		in    kanban.UpdateTaskInput
+		field string // the field of the invalid error, or "" for success
+		want  assignment
+	}{
+		{"name on user task", toUser, kanban.UpdateTaskInput{AssigneeName: ptr(worker)}, "assignee_name", toUser},
+		{"clear on user task", toUser, kanban.UpdateTaskInput{AssigneeName: ptr("")}, "", toUser},
+		{"user to worker", toUser, kanban.UpdateTaskInput{Assignee: ptr(kanban.AuthorAgent), AssigneeName: ptr(worker)}, "", toWorker},
+		{"agent to worker", toAgent, kanban.UpdateTaskInput{AssigneeName: ptr(worker)}, "", toWorker},
+		{"worker to other worker", toWorker, kanban.UpdateTaskInput{AssigneeName: ptr(toOtherWorker.name)}, "", toOtherWorker},
+		{"worker assigned to agent keeps name", toWorker, kanban.UpdateTaskInput{Assignee: ptr(kanban.AuthorAgent)}, "", toWorker},
+		{"worker title change keeps name", toWorker, kanban.UpdateTaskInput{Title: ptr("u")}, "", toWorker},
+		{"worker cleared", toWorker, kanban.UpdateTaskInput{AssigneeName: ptr("")}, "", toAgent},
+		{"worker to user clears name", toWorker, kanban.UpdateTaskInput{Assignee: ptr(kanban.AuthorUser)}, "", toUser},
+		{"worker to user with name", toWorker, kanban.UpdateTaskInput{Assignee: ptr(kanban.AuthorUser), AssigneeName: ptr(worker)}, "assignee_name", toWorker},
+		{"unknown assignee with name", toWorker, kanban.UpdateTaskInput{Assignee: ptr(kanban.Author("bot")), AssigneeName: ptr(worker)}, "assignee", toWorker},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newService(t)
+			task := mustCreateAssigned(t, s, kanban.Todo, tt.start)
+			got, err := s.UpdateTask(t.Context(), task.ID, tt.in)
+			if tt.field != "" {
+				wantInvalidField(t, err, tt.field)
+				got = task
+			} else if err != nil {
+				t.Fatalf("UpdateTask(%+v): %v", tt.in, err)
+			}
+			wantAssignment(t, s, got, tt.want)
+		})
+	}
+}
+
+// A name must match the actor name rules. user, agent and none are not names.
+func TestUpdateTaskAssigneeNameInvalid(t *testing.T) {
+	s := newService(t)
+	task := mustCreateAssigned(t, s, kanban.Todo, toAgent)
+	for _, name := range []string{"agent", "user", "none", "agent:w1", "Worker"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := s.UpdateTask(t.Context(), task.ID, kanban.UpdateTaskInput{AssigneeName: &name})
+			wantInvalidField(t, err, "assignee_name")
+			wantAssignment(t, s, task, toAgent)
+		})
 	}
 }
 

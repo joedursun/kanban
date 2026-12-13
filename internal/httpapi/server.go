@@ -2,7 +2,6 @@
 package httpapi
 
 import (
-	"context"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -14,10 +13,11 @@ import (
 )
 
 type Options struct {
-	PollInterval time.Duration // 0 means 250ms
-	Keepalive    time.Duration // 0 means 25s
-	Static       fs.FS         // nil means web.FS()
-	Logger       *slog.Logger  // nil means slog.Default()
+	PollInterval time.Duration      // 0 means kanban.DefaultPollInterval
+	Keepalive    time.Duration      // 0 means 25s
+	Static       fs.FS              // nil means web.FS()
+	Logger       *slog.Logger       // nil means slog.Default()
+	MCP          []mcpserver.Option // options of /mcp; the server adds its waiter
 }
 
 type Server struct {
@@ -26,11 +26,11 @@ type Server struct {
 	static    fs.FS
 	csp       string
 	keepalive time.Duration
-	hub       *hub
+	waiter    *kanban.Waiter
 	handler   http.Handler
 }
 
-// New starts the event hub and computes the CSP hash.
+// New starts the waiter and computes the CSP hash.
 func New(svc *kanban.Service, opts Options) (*Server, error) {
 	s := &Server{svc: svc, log: opts.Logger, static: opts.Static, keepalive: opts.Keepalive}
 	if s.log == nil {
@@ -42,34 +42,35 @@ func New(svc *kanban.Service, opts Options) (*Server, error) {
 	if s.keepalive == 0 {
 		s.keepalive = 25 * time.Second
 	}
-	poll := opts.PollInterval
-	if poll == 0 {
-		poll = 250 * time.Millisecond
-	}
 	hash, err := web.ImportMapHash(s.static)
 	if err != nil {
 		return nil, err
 	}
 	s.csp = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' '" + hash + "'; frame-ancestors 'none'; base-uri 'none'"
 
-	ctx, cancel := context.WithCancel(context.Background())
-	changes, err := svc.Watch(ctx, poll)
-	if err != nil {
-		cancel()
+	s.waiter = kanban.NewWaiter(svc, opts.PollInterval)
+	if err := s.waiter.Start(); err != nil {
 		return nil, err
 	}
-	s.hub = newHub(changes, cancel)
 
 	mux := http.NewServeMux()
 	s.routes(mux)
-	mux.Handle("/mcp", mcpserver.NewHandler(mcpserver.New(svc, kanban.Version)))
+	mux.Handle("/mcp", mcpserver.NewHandler(svc, kanban.Version, append(opts.MCP, mcpserver.WithWaiter(s.waiter))...))
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.Handle("GET /static/", staticFiles(s.static))
-	s.handler = hostCheck(crossOrigin(mux))
+	s.handler = hostCheck(crossOrigin(asUser(mux)))
 	return s, nil
+}
+
+// asUser sets the user actor on each request. REST has no auth, so the actor is always user/user.
+// Each /mcp write tool replaces it with an agent actor.
+func asUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(kanban.WithActor(r.Context(), kanban.UserActor())))
+	})
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
 
-// Close stops the hub and ends SSE streams. It is safe to call twice.
-func (s *Server) Close() { s.hub.stop() }
+// Close stops the waiter. It ends the SSE streams and the blocked /mcp waits. It is safe to call twice.
+func (s *Server) Close() { s.waiter.Close() }

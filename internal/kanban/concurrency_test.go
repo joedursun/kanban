@@ -93,3 +93,139 @@ func TestReadsDoNotTakeWriteLock(t *testing.T) {
 		}
 	}
 }
+
+// Two services on one file emit at the same time. A reader never sees a gap in seq,
+// and each transaction keeps its events together under one tx_seq.
+func TestTwoServicesEmitWithNoGap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	services := []*kanban.Service{openAt(t, path), openAt(t, path)}
+	reader := openAt(t, path)
+	const perService = 30
+	stop := checkSeqDenseUntil(t, reader)
+	emitAtOnce(t, services, perService)
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	evs := eventsAfter(t, reader, 0)
+	if len(evs) != 2*2*perService || evs[0].Seq != 1 {
+		t.Fatalf("got %d events from seq %d, want %d from seq 1", len(evs), evs[0].Seq, 2*2*perService)
+	}
+	for i := 0; i < len(evs); i += 2 {
+		if evs[i].TxSeq != evs[i].Seq || evs[i+1].TxSeq != evs[i].Seq {
+			t.Fatalf("events %d and %d have tx_seq %d and %d, want %d", evs[i].Seq, evs[i+1].Seq, evs[i].TxSeq, evs[i+1].TxSeq, evs[i].Seq)
+		}
+	}
+	if err := checkSeqDense(t, reader); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A prune runs while two services with clock skew emit. A reader never sees a gap in seq.
+func TestPruneWhileTwoServicesEmit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	clk := newClock()
+	skewed := func() time.Time { return clk.Now().Add(-12 * time.Hour) }
+	services := []*kanban.Service{openAt(t, path, kanban.WithClock(clk.Now)), openAt(t, path, kanban.WithClock(skewed))}
+	pruner := openAt(t, path, kanban.WithClock(clk.Now))
+	kanban.SetPruneBatch(pruner, 3)
+	reader := openAt(t, path)
+
+	stopRead := checkSeqDenseUntil(t, reader)
+	done := make(chan struct{})
+	var pruned int64
+	pruneErr := make(chan error, 1)
+	go func() {
+		defer close(pruneErr)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			clk.Advance(6 * time.Hour)
+			n, err := pruner.PruneEvents(t.Context(), 24*time.Hour)
+			if err != nil {
+				pruneErr <- err
+				return
+			}
+			pruned += n
+			// A short pause lets the writers take the write lock.
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	emitAtOnce(t, services, 30)
+	close(done)
+	if err := <-pruneErr; err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if err := stopRead(); err != nil {
+		t.Fatal(err)
+	}
+	if pruned == 0 {
+		t.Fatal("the prune deleted no row while the services wrote")
+	}
+}
+
+// emitAtOnce runs perService write transactions of two events on each service at the same time.
+func emitAtOnce(t *testing.T, services []*kanban.Service, perService int) {
+	t.Helper()
+	ev := kanban.TestEvent{Name: kanban.EventLabelCreated}
+	var wg sync.WaitGroup
+	errs := make(chan error, len(services)*perService)
+	for range perService {
+		for _, s := range services {
+			wg.Go(func() { errs <- kanban.Emit(t.Context(), s, nil, ev, ev) })
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent emit: %v", err)
+		}
+	}
+}
+
+// checkSeqDenseUntil runs checkSeqDense in a loop in a new goroutine.
+// The returned func stops the loop and returns the first error.
+func checkSeqDenseUntil(t *testing.T, s *kanban.Service) (stop func() error) {
+	done := make(chan struct{})
+	readErr := make(chan error, 1)
+	go func() {
+		defer close(readErr)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if err := checkSeqDense(t, s); err != nil {
+				readErr <- err
+				return
+			}
+		}
+	}()
+	return func() error { close(done); return <-readErr }
+}
+
+// checkSeqDense reads all seq values in one query and returns an error if they are not dense
+// from the lowest seq to the highest seq.
+func checkSeqDense(t *testing.T, s *kanban.Service) error {
+	rows, err := kanban.DB(s).QueryContext(t.Context(), "SELECT seq FROM events ORDER BY seq")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var want int64
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			return err
+		}
+		if want != 0 && seq != want {
+			return fmt.Errorf("reader sees seq %d after seq %d", seq, want-1)
+		}
+		want = seq + 1
+	}
+	return rows.Err()
+}

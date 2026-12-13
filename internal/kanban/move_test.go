@@ -203,6 +203,34 @@ func TestMoveHandsBack(t *testing.T) {
 	}
 }
 
+// The hand-back also clears assignee_name. Each other move keeps it.
+func TestMoveAssigneeName(t *testing.T) {
+	tests := []struct {
+		name    string
+		to      kanban.Status
+		reorder bool // move before another task in todo
+		want    assignment
+	}{
+		{"to in_progress", kanban.InProgress, false, toWorker},
+		{"reorder in todo", kanban.Todo, true, toWorker},
+		{"to in_review", kanban.InReview, false, toUser},
+		{"to blocked", kanban.Blocked, false, toUser},
+		{"to done", kanban.Done, false, toUser},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newService(t)
+			other := mustCreate(t, s, kanban.CreateTaskInput{Title: "other"})
+			task := mustCreateAssigned(t, s, kanban.Todo, toWorker)
+			in := kanban.MoveInput{Status: tt.to}
+			if tt.reorder {
+				in.BeforeID = &other.ID
+			}
+			wantAssignment(t, s, mustMove(t, s, task.ID, in), tt.want)
+		})
+	}
+}
+
 // A move that fails keeps the assignee, and a move from done to done is no status change.
 func TestMoveHandBackOnlyOnSuccess(t *testing.T) {
 	s := newService(t)
@@ -329,4 +357,45 @@ func TestRandomMovesKeepColumnsDense(t *testing.T) {
 			}
 		})
 	}
+}
+
+// wantNeighbors fails the test when the neighbors of id are not above and below. "" means an end of the column.
+func wantNeighbors(t *testing.T, s *kanban.Service, id int64, above, below string) {
+	t.Helper()
+	a, b, err := s.Neighbors(t.Context(), id)
+	if err != nil {
+		t.Fatalf("Neighbors(%d): %v", id, err)
+	}
+	for _, n := range []struct {
+		name string
+		got  *string
+		want string
+	}{{"above", a, above}, {"below", b, below}} {
+		if (n.got == nil) != (n.want == "") || (n.got != nil && *n.got != n.want) {
+			t.Fatalf("Neighbors(%d) %s = %v, want %q (\"\" is nil)", id, n.name, n.got, n.want)
+		}
+	}
+}
+
+func TestNeighbors(t *testing.T) {
+	s, clk := newClockService(t)
+	ts := mustCreateTitles(t, s, kanban.Todo, "a", "b", "c")
+	a, b, c := ts[0].ID, ts[1].ID, ts[2].ID
+	x := mustCreateTitles(t, s, kanban.InProgress, "x")[0].ID
+
+	wantNeighbors(t, s, a, "", kanban.TaskKey(b))
+	wantNeighbors(t, s, b, kanban.TaskKey(a), kanban.TaskKey(c))
+	wantNeighbors(t, s, c, kanban.TaskKey(b), "")
+	wantNeighbors(t, s, x, "", "")
+
+	// Done sorts by completion time, newest first.
+	mustMove(t, s, a, kanban.MoveInput{Status: kanban.Done})
+	clk.Advance(time.Second)
+	mustMove(t, s, c, kanban.MoveInput{Status: kanban.Done})
+	wantNeighbors(t, s, c, "", kanban.TaskKey(a))
+	wantNeighbors(t, s, a, kanban.TaskKey(c), "")
+	wantNeighbors(t, s, b, "", "")
+
+	_, _, err := s.Neighbors(t.Context(), 99)
+	wantCode(t, err, kanban.CodeNotFound)
 }

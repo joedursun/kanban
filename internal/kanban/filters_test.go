@@ -122,24 +122,65 @@ func TestListTasksFilterErrors(t *testing.T) {
 		name   string
 		filter kanban.TaskFilter
 		code   string
+		field  string // checked for an invalid error when not ""
 	}{
-		{"unknown project", kanban.TaskFilter{Project: "nope"}, kanban.CodeNotFound},
-		{"unknown project id", kanban.TaskFilter{Project: "999"}, kanban.CodeNotFound},
-		{"unknown label", kanban.TaskFilter{Labels: []string{"a", "nope"}}, kanban.CodeNotFound},
-		{"unknown status", kanban.TaskFilter{Status: []kanban.Status{"nope"}}, kanban.CodeInvalid},
-		{"unknown assignee", kanban.TaskFilter{Assignee: "bot"}, kanban.CodeInvalid},
+		{"unknown project", kanban.TaskFilter{Project: "nope"}, kanban.CodeNotFound, ""},
+		{"unknown project id", kanban.TaskFilter{Project: "999"}, kanban.CodeNotFound, ""},
+		{"unknown label", kanban.TaskFilter{Labels: []string{"a", "nope"}}, kanban.CodeNotFound, ""},
+		{"unknown status", kanban.TaskFilter{Status: []kanban.Status{"nope"}}, kanban.CodeInvalid, ""},
+		{"unknown assignee", kanban.TaskFilter{Assignee: "bot"}, kanban.CodeInvalid, "assignee"},
+		{"user with name", kanban.TaskFilter{Assignee: "user", AssigneeName: worker}, kanban.CodeInvalid, "assignee_name"},
+		{"user with none", kanban.TaskFilter{Assignee: "user", AssigneeName: "none"}, kanban.CodeInvalid, "assignee_name"},
+		{"name agent", kanban.TaskFilter{AssigneeName: "agent"}, kanban.CodeInvalid, "assignee_name"},
+		{"name with prefix", kanban.TaskFilter{AssigneeName: "agent:w1"}, kanban.CodeInvalid, "assignee_name"},
+		{"name with capital", kanban.TaskFilter{Assignee: "agent", AssigneeName: "Worker"}, kanban.CodeInvalid, "assignee_name"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := f.s.ListTasks(t.Context(), tt.filter)
 			wantCode(t, err, tt.code)
+			if tt.field != "" {
+				wantInvalidField(t, err, tt.field)
+			}
 		})
 	}
-	_, err := f.s.ListTasks(t.Context(), kanban.TaskFilter{Assignee: "bot"})
-	wantInvalidField(t, err, "assignee")
 	// A filter must not create a label.
 	if _, err := f.s.FindLabel(t.Context(), "nope"); kanban.CodeOf(err) != kanban.CodeNotFound {
 		t.Fatalf("FindLabel(nope) err = %v, want not_found", err)
+	}
+}
+
+// assignee_name filters by worker. none gives the agent tasks with no name.
+func TestListTasksAssigneeName(t *testing.T) {
+	s := newService(t)
+	user := mustCreateAssigned(t, s, kanban.Todo, toUser)
+	agent := mustCreateAssigned(t, s, kanban.Todo, toAgent)
+	w := mustCreateAssigned(t, s, kanban.Todo, toWorker)
+	other := mustCreateAssigned(t, s, kanban.Todo, toOtherWorker)
+
+	tests := []struct {
+		name   string
+		filter kanban.TaskFilter
+		want   []int64
+	}{
+		{"no filter", kanban.TaskFilter{}, idsOf(user, agent, w, other)},
+		{"agent", kanban.TaskFilter{Assignee: "agent"}, idsOf(agent, w, other)},
+		{"user", kanban.TaskFilter{Assignee: "user"}, idsOf(user)},
+		{"none", kanban.TaskFilter{AssigneeName: "none"}, idsOf(agent)},
+		{"agent and none", kanban.TaskFilter{Assignee: "agent", AssigneeName: "none"}, idsOf(agent)},
+		{"name", kanban.TaskFilter{AssigneeName: worker}, idsOf(w)},
+		{"agent and name", kanban.TaskFilter{Assignee: "agent", AssigneeName: worker}, idsOf(w)},
+		{"unused name", kanban.TaskFilter{AssigneeName: "worker-9"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wantIDs(t, "ListTasks", taskIDs(mustList(t, s, tt.filter)), tt.want)
+		})
+	}
+	for _, task := range mustList(t, s, kanban.TaskFilter{AssigneeName: worker}) {
+		if task.AssigneeName != worker {
+			t.Fatalf("ListTasks task %d assignee_name = %q, want %q", task.ID, task.AssigneeName, worker)
+		}
 	}
 }
 

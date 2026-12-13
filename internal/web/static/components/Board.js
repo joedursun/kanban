@@ -30,13 +30,16 @@ export const ProjectChip = ({ project }) => html`<${Chip} icon="project" iconCol
 export const LinkChip = ({ link, onRemove }) =>
   html`<${Chip} icon=${LINK_ICONS[link.kind]} href=${link.url || null} title=${link.url || link.label} onRemove=${onRemove}>${link.label}<//>`;
 
-// AssigneeChip shows the assignee. A click assigns the task to the other actor.
+// AssigneeChip shows the assignee and the worker name. A click assigns the task to the other actor.
 export function AssigneeChip({ task }) {
   const agent = task.assignee === 'agent';
-  const title = agent ? 'Assigned to the agent. Click to assign to you.' : 'Assigned to you. Click to assign to the agent.';
+  const name = task.assignee_name;
+  const owner = name ? `the agent ${name}` : 'the agent';
+  const title = agent ? `Assigned to ${owner}. Click to assign to you.` : 'Assigned to you. Click to assign to the agent.';
+  const text = name ? `${ACTORS[task.assignee]} · ${name}` : ACTORS[task.assignee];
   return html`<button class=${`chip assignee ${task.assignee}`} title=${title} aria-label=${title}
     onClick=${(e) => (e.stopPropagation(), updateTask(task, { assignee: agent ? 'user' : 'agent' }))}>
-    <${Icon} name=${task.assignee} /><span>${ACTORS[task.assignee]}</span>
+    <${Icon} name=${task.assignee} /><span>${text}</span>
   </button>`;
 }
 
