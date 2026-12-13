@@ -17,6 +17,27 @@ export function useFocus(on = true) {
 // Escape there belongs to the field, not to a panel or dialog around it.
 export const inTextField = (e) => e.target.matches?.('input:not([type=checkbox]), textarea');
 
+// caretOffset maps the caret that a click puts in the rendered text of el to an index in value.
+// The rendered text has no code marks and no attachment paths, so the match is by line, then by character.
+function caretOffset(el, value) {
+  const sel = getSelection();
+  if (!sel.rangeCount || !el.contains(sel.focusNode)) return value.length;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.setEnd(sel.focusNode, sel.focusOffset);
+  const breaks = [...el.querySelectorAll('br')].filter((br) => range.intersectsNode(br));
+  if (breaks.length) range.setStartAfter(breaks.at(-1));
+  let at = value.split('\n').slice(0, breaks.length).reduce((n, line) => n + line.length + 1, 0);
+  const lineEnd = (value.indexOf('\n', at) + 1 || value.length + 1) - 1;
+  for (const c of range.toString()) {
+    const i = value.indexOf(c, at);
+    if (i < 0 || i >= lineEnd) return lineEnd;
+    at = i + 1;
+  }
+  return at;
+}
+
+// A click starts the edit with the cursor at the click position. A drag selects the shown text and starts no edit.
 // Enter saves (Cmd or Ctrl+Enter when multiline), blur saves, and Escape cancels.
 // Empty text is not saved unless allowEmpty is set. rows is the textarea height when multiline.
 // maxLength limits the text length of the input or textarea.
@@ -29,7 +50,8 @@ export function Editable({ value, onSave, multiline, rows = 6, allowEmpty, maxLe
   // A save after an unmount uses it, so the save goes to the task that the edit started on.
   const session = useRef(null);
   const saveAfter = useRef(false);
-  const atEnd = useRef(false);
+  // caret is the cursor index at the start of the edit. null selects all text.
+  const caret = useRef(null);
   const put = (text) => {
     session.current.text = text;
     setDraft(text);
@@ -38,22 +60,28 @@ export function Editable({ value, onSave, multiline, rows = 6, allowEmpty, maxLe
     taskKey: attach,
     ref,
     setText: (fn) => session.current && put(fn(session.current.text)),
-    onStart: () => session.current || begin(true),
+    onStart: () => session.current || begin(value.length),
   });
   const attachProps = attach ? uploads.props : {};
 
-  // A click selects all text. An edit that a drop or paste starts puts the cursor at the end.
   useEffect(() => {
     const el = ref.current;
     if (draft !== null && document.activeElement !== el) {
       el.focus();
-      if (atEnd.current) el.setSelectionRange(el.value.length, el.value.length);
-      else el.select?.();
+      if (caret.current === null) el.select();
+      else el.setSelectionRange(caret.current, caret.current);
     }
   }, [draft !== null]);
+  // The textarea is as high as its text, so the cursor is in view and the text does not scroll.
+  useEffect(() => {
+    const el = ref.current;
+    if (draft === null || !multiline) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+  }, [draft]);
 
-  const begin = (end = false) => {
-    atEnd.current = end;
+  const begin = (at = null) => {
+    caret.current = at;
     session.current = { value, onSave, text: value };
     setDraft(value);
   };
@@ -96,7 +124,8 @@ export function Editable({ value, onSave, multiline, rows = 6, allowEmpty, maxLe
 
   if (draft === null) {
     const empty = !value;
-    return html`<div class=${`editable ${cls} ${empty ? 'placeholder' : ''}`} tabindex="0" onClick=${() => begin()} ...${attachProps}
+    return html`<div class=${`editable ${cls} ${empty ? 'placeholder' : ''}`} tabindex="0" ...${attachProps}
+      onClick=${(e) => getSelection().isCollapsed && begin(caretOffset(e.currentTarget, value))}
       onKeyDown=${(e) => e.key === 'Enter' && (e.preventDefault(), begin())}>${empty ? placeholder : render ? render(value) : value}</div>`;
   }
   const props = {
