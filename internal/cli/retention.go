@@ -56,3 +56,11 @@ func startPrune(cmd *cobra.Command, svc *kanban.Service, r retention) (stop func
 		fmt.Fprintf(cmd.ErrOrStderr(), "error: prune events: %s\n", err)
 	})
 }
+
+// startArchive starts the archive loop of svc and writes each error to stderr, never to stdout.
+// The caller calls stop before it closes svc.
+func startArchive(cmd *cobra.Command, svc *kanban.Service) (stop func()) {
+	return svc.StartArchive(cmd.Context(), func(err error) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "error: archive: %s\n", err)
+	})
+}

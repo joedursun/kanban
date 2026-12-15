@@ -1,10 +1,11 @@
 // The task detail side panel at #/task/K-12.
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { html } from '../html.js';
 import { Icon, StatusIcon } from '../icons.js';
 import { ACTORS, inline, rich, shortDate } from '../format.js';
-import { useStore, closeTask, updateTask, moveTask, deleteTask, addChecklist, openProject } from '../store.js';
-import { Editable, inTextField } from './Editable.js';
+import { useStore, closeTask, updateTask, moveTask, deleteTask, addChecklist, openProject, archiveTasks } from '../store.js';
+import { Editable } from './Editable.js';
+import { usePanelClose } from './Dialog.js';
 import { LabelChip, LinkChip } from './Board.js';
 import { LabelMenu } from './TopBar.js';
 import { Checklist } from './Checklist.js';
@@ -41,7 +42,7 @@ function Labels({ task }) {
   </div>`;
 }
 
-const Field = ({ name, children }) => html`<div class="field"><div class="field-name">${name}</div><div class="field-value">${children}</div></div>`;
+export const Field = ({ name, children }) => html`<div class="field"><div class="field-name">${name}</div><div class="field-value">${children}</div></div>`;
 
 export function TaskPanel() {
   const task = useStore((s) => s.openTask);
@@ -49,35 +50,13 @@ export function TaskPanel() {
   const projects = useStore((s) => s.projects);
 
   const ref = useRef();
-  const id = useRef();
-  id.current = task?.id;
-
-  useEffect(() => {
-    // Escape in a text field keeps the panel open, so typed text stays.
-    const onKey = (e) => e.key === 'Escape' && !e.defaultPrevented && !inTextField(e) && closeTask();
-    document.addEventListener('keydown', onKey);
-    // A press outside the panel closes it. A card opens its own task instead,
-    // and a dialog or toast above the panel keeps it open.
-    const onDown = (e) => {
-      if (e.button !== 0 || !e.target.isConnected || ref.current?.contains(e.target)) return;
-      if (e.target.closest('.card, .overlay, .toast')) return;
-      closeTask();
-    };
-    document.addEventListener('pointerdown', onDown);
-    // On close, focus goes back to the element that opened the panel, or to the card.
-    const opener = document.activeElement;
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.removeEventListener('pointerdown', onDown);
-      const card = opener?.isConnected && opener !== document.body ? opener : document.querySelector(`.card[data-id="${id.current}"]`);
-      card?.focus();
-    };
-  }, []);
-  // Focus moves into the panel when the task first loads.
-  const loaded = !!task;
-  useEffect(() => {
-    if (loaded && !ref.current.contains(document.activeElement)) ref.current.focus();
-  }, [loaded]);
+  const last = useRef();
+  last.current = task || last.current;
+  // When the card is gone, focus goes to the first card of its column, or to the column's add button.
+  usePanelClose(ref, closeTask, !!task, () => {
+    const col = `.column[data-status="${last.current?.status}"]`;
+    return document.querySelector(`.card[data-id="${last.current?.id}"]`) || document.querySelector(`${col} .card`) || document.querySelector(`${col} .add`);
+  });
 
   if (!task) return html`<aside class="panel loading" ref=${ref} tabindex="-1">Loading...</aside>`;
   const remove = () => confirm(`Delete ${task.key} "${task.title}"? This cannot be undone.`) && deleteTask(task);
@@ -86,7 +65,7 @@ export function TaskPanel() {
       <span class="key">${task.key}</span>
       <span class="muted">Created ${shortDate(task.created_at)}</span>
       <span class="spacer" />
-      <button class="icon-btn" title="Close (Esc)" onClick=${closeTask}><${Icon} name="x" size=${14} /></button>
+      <button class="icon-btn" title="Close (Esc)" aria-label="Close" onClick=${closeTask}><${Icon} name="x" size=${14} /></button>
     </div>
     <${Editable} class="panel-title" value=${task.title} render=${inline} onSave=${(title) => updateTask(task, { title })} />
     <${Editable} class="description" multiline allowEmpty attach=${task.key} value=${task.description} placeholder="Add a description..."
@@ -123,6 +102,7 @@ export function TaskPanel() {
     <${Comments} key=${task.id} task=${task} />
     <div class="panel-actions">
       <span class="spacer" />
+      <button class="pill" onClick=${() => archiveTasks([task.id])}><${Icon} name="archive" /> Archive task</button>
       <button class="pill danger" onClick=${remove}><${Icon} name="trash" /> Delete task</button>
     </div>
   </aside>`;

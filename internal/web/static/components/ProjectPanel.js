@@ -5,7 +5,7 @@ import { Icon } from '../icons.js';
 import { rich } from '../format.js';
 import { useStore, closeProject, saveEntity, addNote, saveNote, deleteNote } from '../store.js';
 import { Editable } from './Editable.js';
-import { Dialog } from './Manage.js';
+import { Dialog } from './Dialog.js';
 
 function NoteRow({ note, limits }) {
   const remove = () => confirm(`Delete note "${note.title}"? This cannot be undone.`) && deleteNote(note.id);

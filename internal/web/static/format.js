@@ -6,7 +6,8 @@ import { Icon } from './icons.js';
 export const ACTORS = { user: 'You', agent: 'Agent' };
 
 const URL_RE = /(https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]])/g;
-const stop = (e) => e.stopPropagation();
+// stop keeps a click from reaching the row or card around it.
+export const stop = (e) => e.stopPropagation();
 
 function links(text) {
   return text.split(URL_RE).map((part, i) =>
@@ -63,3 +64,6 @@ export function shortDateTime(iso) {
   const d = new Date(iso);
   return d.toLocaleString('en-US', { ...dateOpts(d), hour: 'numeric', minute: '2-digit' });
 }
+
+// plural returns "1 ticket" or "1,000 tickets".
+export const plural = (n, word) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;

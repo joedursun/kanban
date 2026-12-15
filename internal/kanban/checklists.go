@@ -309,14 +309,18 @@ LEFT JOIN checklist_items i ON i.checklist_id = c.id WHERE c.task_id = ? ORDER B
 			return nil
 		})
 	for i := range out {
-		cl := &out[i]
-		for j := range cl.Items {
-			it := &cl.Items[j]
-			it.Blocked = cl.Ordered && !it.Done && cl.NextItemID != nil
-			if !it.Done && cl.NextItemID == nil {
-				cl.NextItemID = &it.ID
-			}
-		}
+		markNext(&out[i])
 	}
 	return out, err
+}
+
+// markNext sets next_item_id of cl and the blocked flag of each item.
+func markNext(cl *Checklist) {
+	for j := range cl.Items {
+		it := &cl.Items[j]
+		it.Blocked = cl.Ordered && !it.Done && cl.NextItemID != nil
+		if !it.Done && cl.NextItemID == nil {
+			cl.NextItemID = &it.ID
+		}
+	}
 }

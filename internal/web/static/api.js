@@ -7,7 +7,8 @@ export function onApiError(fn) {
   onError = fn;
 }
 
-async function request(method, path, body) {
+// quiet lists error codes that the caller shows by itself.
+async function request(method, path, body, quiet = []) {
   const opts = { method, headers: {} };
   // A Blob, such as a File, goes as the raw body.
   if (body instanceof Blob) {
@@ -27,7 +28,7 @@ async function request(method, path, body) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg = data.error?.message || `${method} ${path} failed with ${res.status}`;
-    onError(msg);
+    if (!quiet.includes(data.error?.code)) onError(msg);
     const err = new Error(msg);
     err.code = data.error?.code;
     throw err;
@@ -56,7 +57,7 @@ function entity(path) {
 export const api = {
   meta: () => request('GET', '/meta'),
   tasks: (filter) => request('GET', '/tasks' + query(filter)),
-  task: (key) => request('GET', `/tasks/${key}`),
+  task: (key) => request('GET', `/tasks/${key}`, undefined, ['not_found']),
   createTask: (body) => request('POST', '/tasks', body),
   updateTask: (key, body) => request('PATCH', `/tasks/${key}`, body),
   moveTask: (key, body) => request('POST', `/tasks/${key}/move`, body),
@@ -77,6 +78,17 @@ export const api = {
   saveNote: (id, body) => request('PATCH', `/notes/${id}`, body),
   deleteNote: (id) => request('DELETE', `/notes/${id}`),
   label: entity('/labels'),
+  settings: () => request('GET', '/settings'),
+  saveSettings: (body) => request('PATCH', '/settings', body),
+  archiveStatus: () => request('GET', '/archive/status'),
+  archivePreview: (params) => request('GET', '/archive/preview' + query(params)),
+  // status limits the archive to tasks that are still in that column. A single task sends none.
+  archive: (ids, status) => request('POST', '/archive', { ids, status }),
+  archiveList: (filter) => request('GET', '/archive' + query(filter)),
+  archivedTask: (key) => request('GET', `/archive/${key}`, undefined, ['not_found', 'unavailable']),
+  restore: (ids) => request('POST', '/archive/restore', { ids }),
+  restoreOne: (key) => request('POST', `/archive/${key}/restore`),
+  deleteArchived: (ids) => request('POST', '/archive/delete', { ids }),
 };
 
 // listen calls onChange after each server change and after each (re)connect.

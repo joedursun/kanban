@@ -638,7 +638,8 @@ const rebuildTasksSQL = `CREATE TABLE tasks_new (
   updated_at   TEXT NOT NULL,
   completed_at TEXT,
   assignee     TEXT NOT NULL DEFAULT 'user',
-  assignee_name TEXT NOT NULL DEFAULT ''
+  assignee_name TEXT NOT NULL DEFAULT '',
+  restored_at  TEXT
 );
 INSERT INTO tasks_new SELECT * FROM tasks;
 DELETE FROM sqlite_sequence WHERE name = 'tasks_new';
@@ -646,7 +647,8 @@ INSERT INTO sqlite_sequence (name, seq) SELECT 'tasks_new', seq FROM sqlite_sequ
 DROP TABLE tasks;
 ALTER TABLE tasks_new RENAME TO tasks;
 CREATE INDEX tasks_status_position ON tasks(status, position);
-CREATE INDEX tasks_project ON tasks(project_id);`
+CREATE INDEX tasks_project ON tasks(project_id);
+CREATE INDEX tasks_done_clock ON tasks(status, completed_at);`
 
 // A migration can rebuild a parent table. DROP TABLE does not cascade, so the child rows stay.
 // The AUTOINCREMENT counter moves to the new table, so the id of the deleted top task is not used again.

@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, listen, onApiError } from './api.js';
 import { moveInList } from './dnd.js';
-import { ACTORS } from './format.js';
+import { ACTORS, plural } from './format.js';
 
 let state = {
   meta: null,
@@ -14,7 +14,13 @@ let state = {
   manage: false,
   projectPanel: null, // id of the project whose description and notes show in a dialog
   notes: [], // notes of projectPanel
-  toast: null,
+  toast: null, // {text, kind: 'error' or 'info', undo}
+  archive: { key: '', tasks: [], total: 0, next: '' }, // loaded pages of the archive view; key is the filter
+  selected: [], // ids of the selected archive rows
+  openArchived: null, // archived task in the read-only panel
+  dialog: null, // {kind: 'archive', status} or {kind: 'delete', ids}
+  settings: null,
+  archiveStatus: null,
 };
 const subs = new Set();
 
@@ -42,72 +48,208 @@ export function useStore(select) {
 }
 
 // Router. The hash is "#/?view=..&assignee=..&project=..&label=..&q=.." or "#/task/K-12?...".
+// The archive view adds date (archived or created), from and to. The settings page is "#/settings".
 
 function parseHash(hash) {
   const [path, qs = ''] = hash.replace(/^#/, '').split('?');
   const p = new URLSearchParams(qs);
   const m = path.match(/^\/task\/([^/]+)$/);
   return {
+    page: path === '/settings' ? 'settings' : 'board',
     task: m ? decodeURIComponent(m[1]) : null,
     view: p.get('view') || 'active',
     assignee: Object.hasOwn(ACTORS, p.get('assignee')) ? p.get('assignee') : '',
     project: p.get('project') || '',
     labels: p.getAll('label'),
     q: p.get('q') || '',
+    date: p.get('date') === 'created' ? 'created' : 'archived',
+    from: p.get('from') || '',
+    to: p.get('to') || '',
   };
 }
 
 function formatHash(r) {
+  if (r.page === 'settings') return '#/settings';
   const p = new URLSearchParams();
   if (r.view !== 'active') p.set('view', r.view);
   if (r.assignee) p.set('assignee', r.assignee);
   if (r.project) p.set('project', r.project);
   r.labels.forEach((l) => p.append('label', l));
   if (r.q) p.set('q', r.q);
+  if (r.date !== 'archived') p.set('date', r.date);
+  if (r.from) p.set('from', r.from);
+  if (r.to) p.set('to', r.to);
   const qs = p.toString();
   return '#/' + (r.task ? `task/${r.task}` : '') + (qs ? '?' + qs : '');
 }
 
-// navigate changes the route through the hash. onRoute then loads data.
+// NO_FILTERS clears every filter of the board and the archive.
+export const NO_FILTERS = { assignee: '', project: '', labels: [], q: '', from: '', to: '' };
+
+// navigate changes the route through the hash. onRoute then loads data. A patch with no page goes to the board.
 export function navigate(patch) {
-  location.hash = formatHash({ ...state.route, ...patch });
+  location.hash = formatHash({ ...state.route, page: 'board', ...patch });
 }
 
+export const isArchive = (r) => r.page === 'board' && r.view === 'archive';
+
 const filterOf = (r) => ({ view: r.view, assignee: r.assignee, project: r.project, label: r.labels, q: r.q });
-const filterKey = (r) => JSON.stringify(filterOf(r));
+
+// localMidnight returns the RFC3339 instant of local midnight on the date "YYYY-MM-DD", plus days.
+function localMidnight(date, days = 0) {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(y, m - 1, d + days).toISOString();
+}
+
+// archiveFilterOf is the query of GET /api/archive. "to" is inclusive in the UI and exclusive in the API.
+function archiveFilterOf(r) {
+  const f = { q: r.q, project: r.project, label: r.labels };
+  if (r.from) f[`${r.date}_from`] = localMidnight(r.from);
+  if (r.to) f[`${r.date}_to`] = localMidnight(r.to, 1);
+  return f;
+}
+
+// dataKey changes when the main area must load other data.
+function dataKey(r) {
+  if (r.page === 'settings') return 'settings';
+  return JSON.stringify(isArchive(r) ? ['archive', archiveFilterOf(r)] : filterOf(r));
+}
 
 function onRoute() {
   const prev = state.route;
   const route = parseHash(location.hash);
-  setState({ route, openTask: route.task === prev.task ? state.openTask : null });
-  if (filterKey(route) !== filterKey(prev)) loadTasks();
-  if (route.task !== prev.task) loadOpenTask();
+  const sameTask = route.task === prev.task && isArchive(route) === isArchive(prev);
+  setState({ route, openTask: sameTask ? state.openTask : null, openArchived: sameTask ? state.openArchived : null });
+  // A dialog counts the tasks of one filter, so a new filter closes it.
+  if (dataKey(route) !== dataKey(prev)) {
+    setState({ dialog: null });
+    loadView(false);
+  }
+  if (!sameTask) loadOpenTask(false);
 }
 
 // Loads. A sequence number drops responses that a newer request replaced.
+// A failed reload of the same filter keeps the data on the screen, and the toast shows the error.
 
 let taskSeq = 0;
+let tasksKey = '';
 async function loadTasks() {
   const seq = ++taskSeq;
+  const key = dataKey(state.route);
   try {
     const { tasks } = await api.tasks(filterOf(state.route));
     if (seq === taskSeq) setState({ tasks });
+    tasksKey = key;
   } catch {
-    if (seq === taskSeq) setState({ tasks: [] });
+    if (seq === taskSeq && key !== tasksKey) setState({ tasks: [] });
   }
 }
 
+// loadOpenTask loads the task of the panel. On the first open, a key that is not on the
+// board but is in the archive opens the archived task, so links to archived tasks still work.
+// On a refresh of a panel that shows the task, a task that left the board closes the panel and keeps the filters.
 let openSeq = 0;
-async function loadOpenTask() {
-  const key = state.route.task;
+async function loadOpenTask(refresh) {
+  const route = state.route;
+  const key = route.task;
   const seq = ++openSeq;
-  if (!key) return setState({ openTask: null });
+  if (!key) return setState({ openTask: null, openArchived: null });
+  const archived = isArchive(route);
+  const shown = refresh && (archived ? state.openArchived : state.openTask)?.key === key;
   try {
-    const task = await api.task(key);
-    if (seq === openSeq) setState({ openTask: task });
+    const task = await (archived ? api.archivedTask(key) : api.task(key));
+    if (seq === openSeq) setState(archived ? { openArchived: task } : { openTask: task });
   } catch (err) {
-    if (seq === openSeq && err.code === 'not_found') navigate({ task: null });
+    if (seq !== openSeq || !['not_found', 'unavailable'].includes(err.code)) return;
+    let found = false;
+    let why = err;
+    if (!archived && err.code === 'not_found') {
+      try {
+        found = !!(await api.archivedTask(key));
+      } catch (e) {
+        if (e.code !== 'not_found') why = e;
+      }
+    }
+    if (seq !== openSeq) return;
+    if (found && !shown) return navigate({ ...NO_FILTERS, view: 'archive', task: key });
+    navigate({ task: null });
+    if (found) showInfo(`${key} was archived`);
+    else if (!archived || why.code !== 'unavailable') showToast(why.message);
   }
+}
+
+// ARCHIVE_PAGE is the size of the first page and of each "Show more".
+export const ARCHIVE_PAGE = 50;
+const BAD_STATES = ['missing', 'damaged', 'too_new', 'foreign'];
+export const archiveBroken = (status) => BAD_STATES.includes(status?.state);
+
+// loadArchive loads the archive view. With keep and the same filter, it loads as many
+// rows as are shown and keeps the selection of rows that are still there.
+// In a bad archive state it loads no rows, and the view shows the status message.
+let archiveSeq = 0;
+async function loadArchive(keep) {
+  const r = state.route;
+  const key = dataKey(r);
+  const seq = ++archiveSeq;
+  const same = keep && key === state.archive.key;
+  if (!same) setState({ selected: [] });
+  const want = same ? Math.max(ARCHIVE_PAGE, state.archive.tasks.length) : ARCHIVE_PAGE;
+  const max = state.meta?.limits.archive_page || 200;
+  try {
+    const status = await api.archiveStatus();
+    if (seq !== archiveSeq) return;
+    if (archiveBroken(status)) return setState({ archiveStatus: status, archive: { key, tasks: [], total: 0, next: '' }, selected: [] });
+    const tasks = [];
+    let page = { next_cursor: '' };
+    do {
+      page = await api.archiveList({ ...archiveFilterOf(r), limit: Math.min(max, want - tasks.length), cursor: page.next_cursor });
+      tasks.push(...page.tasks);
+    } while (page.next_cursor && tasks.length < want && seq === archiveSeq);
+    if (seq !== archiveSeq) return;
+    const ids = new Set(tasks.map((t) => t.id));
+    setState((s) => ({
+      archiveStatus: status,
+      archive: { key, tasks, total: page.total, next: page.next_cursor },
+      selected: s.selected.filter((id) => ids.has(id)),
+    }));
+  } catch {
+    if (seq === archiveSeq && !same) setState({ archive: { key, tasks: [], total: 0, next: '', failed: true }, selected: [] });
+  }
+}
+
+// moreArchive adds the next page. A reload that starts meanwhile drops it.
+let moreBusy = false;
+export async function moreArchive() {
+  const { archive } = state;
+  if (moreBusy || !archive.next) return;
+  const seq = archiveSeq;
+  moreBusy = true;
+  try {
+    const page = await api.archiveList({ ...archiveFilterOf(state.route), limit: ARCHIVE_PAGE, cursor: archive.next });
+    if (seq !== archiveSeq) return;
+    const have = new Set(archive.tasks.map((t) => t.id));
+    setState({ archive: { ...archive, tasks: [...archive.tasks, ...page.tasks.filter((t) => !have.has(t.id))], total: page.total, next: page.next_cursor } });
+  } catch {
+    // The toast shows the error.
+  } finally {
+    moreBusy = false;
+  }
+}
+
+// loadArchiveStatus loads the archive state for a view that needs it.
+export const loadArchiveStatus = () => api.archiveStatus().then((archiveStatus) => setState({ archiveStatus }), () => {});
+
+async function loadSettings() {
+  const [settings, archiveStatus] = await Promise.all([api.settings(), api.archiveStatus()]);
+  setState({ settings, archiveStatus });
+}
+
+// loadView loads the data of the main area: the board, the archive, or the settings.
+function loadView(keep) {
+  const r = state.route;
+  if (r.page === 'settings') return loadSettings().catch(() => {});
+  if (isArchive(r)) return Promise.all([loadArchive(keep), api.settings().then((settings) => setState({ settings }), () => {})]);
+  return loadTasks();
 }
 
 let notesSeq = 0;
@@ -143,7 +285,7 @@ async function loadMeta() {
 
 // Notes load after the catalog, so a deleted project closes its dialog before a load of its notes.
 const refetchAll = () =>
-  Promise.all([loadMeta().catch(() => {}), loadTasks(), loadOpenTask(), loadCatalog().catch(() => {}).then(loadNotes)]);
+  Promise.all([loadMeta().catch(() => {}), loadView(true), loadOpenTask(true), loadCatalog().catch(() => {}).then(loadNotes)]);
 
 // refresh merges calls within 50 ms into one refetch.
 let refreshTimer;
@@ -161,14 +303,16 @@ export function start() {
   listen(refresh);
 }
 
-// Toast.
+// Toast. An error stays 4 s. An info toast stays 8 s and can have an Undo button.
 
 let toastTimer;
-export function showToast(text) {
+function setToast(toast, ms) {
   clearTimeout(toastTimer);
-  setState({ toast: text });
-  toastTimer = setTimeout(() => setState({ toast: null }), 4000);
+  setState({ toast });
+  toastTimer = setTimeout(() => setState({ toast: null }), ms);
 }
+export const showToast = (text) => setToast({ text, kind: 'error' }, 4000);
+export const showInfo = (text, undo) => setToast({ text, kind: 'info', undo }, 8000);
 
 // Actions. Each one ends with a refresh, which also runs after an error so the
 // screen returns to the server state.
@@ -194,6 +338,7 @@ function putTask(task) {
 
 export const openTask = (key) => navigate({ task: key });
 export const closeTask = () => navigate({ task: null });
+export const openSettings = () => navigate({ page: 'settings', task: null });
 
 export function createTask(status, title) {
   const { route, labels } = state;
@@ -303,3 +448,90 @@ export async function countTasks(kind, id) {
   const { tasks } = await api.tasks({ view: 'all', [kind]: String(id) });
   return tasks.length;
 }
+
+// Archive.
+
+// statusName returns the display name of a status.
+export const statusName = (id) => state.meta?.statuses.find((s) => s.id === id)?.name || id;
+
+// idOf returns the id in a key such as "K-12".
+const idOf = (key) => Number(key.slice(key.lastIndexOf('-') + 1));
+
+// report shows the result of a bulk call: "K-12 archived", or "3 tickets archived, 1 skipped because they moved".
+function report(res, done, undo) {
+  if (!res.keys.length) return showToast(res.skipped[0]?.message || `Nothing was ${done}`);
+  const skips = res.skipped;
+  const moved = skips.length && skips.every((s) => s.code === 'conflict') ? ' because they moved' : '';
+  const text = res.keys.length === 1 && !skips.length ? `${res.keys[0]} ${done}` : `${plural(res.keys.length, 'ticket')} ${done}`;
+  showInfo(text + (skips.length ? `, ${skips.length} skipped${moved}` : ''), undo);
+}
+
+// archiveAct runs one archive, restore, or delete at a time, so a double click sends one request.
+let archiveBusy = false;
+function archiveAct(fn) {
+  if (archiveBusy) return Promise.resolve();
+  archiveBusy = true;
+  return act(fn).finally(() => (archiveBusy = false));
+}
+
+export const openDialog = (dialog) => setState({ dialog });
+export const closeDialog = () => setState({ dialog: null });
+
+// previewArchive returns the tasks of a column that a bulk archive takes, with the board filters.
+export function previewArchive(status, olderThanDays) {
+  const { view, ...filter } = filterOf(state.route);
+  return api.archivePreview({ status, older_than_days: olderThanDays || '', ...filter });
+}
+
+// archiveTasks archives the tasks, removes their cards, and shows a toast with Undo.
+// status limits a bulk archive to the tasks that are still in that column.
+export const archiveTasks = (ids, status) =>
+  archiveAct(async () => {
+    const res = await api.archive(ids, status);
+    const done = new Set(res.keys.map(idOf));
+    setState((s) => ({ tasks: s.tasks.filter((t) => !done.has(t.id)), dialog: null }));
+    if (state.route.task && res.keys.includes(state.route.task)) {
+      openSeq++;
+      closeTask();
+    }
+    report(res, 'archived', () => restoreTasks([...done]));
+    return res;
+  });
+
+// restoreTasks restores archived tasks and stays on the current view.
+export const restoreTasks = (ids) =>
+  archiveAct(async () => {
+    const res = await api.restore(ids);
+    setState({ selected: [] });
+    report(res, 'restored');
+    return res;
+  });
+
+// restoreOne restores one task, then opens it on the board in the view of its status.
+export const restoreOne = (key) =>
+  archiveAct(async () => {
+    const task = await api.restoreOne(key);
+    navigate({ ...NO_FILTERS, view: task.status === 'backlog' ? 'backlog' : 'active', task: task.key });
+    showInfo(`${task.key} restored to ${statusName(task.status)}`);
+    return task;
+  });
+
+// deleteArchived deletes archived tasks for good.
+export const deleteArchived = (ids) =>
+  archiveAct(async () => {
+    const res = await api.deleteArchived(ids);
+    setState({ selected: [], dialog: null });
+    if (state.route.task && res.keys.includes(state.route.task)) closeTask();
+    report(res, 'deleted');
+    return res;
+  });
+
+export const setSelected = (selected) => setState({ selected });
+
+// saveSettings returns the stored settings, or undefined on an error.
+export const saveSettings = (patch) =>
+  act(async () => {
+    const settings = await api.saveSettings(patch);
+    setState({ settings });
+    return settings;
+  });

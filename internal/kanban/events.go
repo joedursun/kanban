@@ -49,6 +49,11 @@ const (
 	EventLabelCreated EventName = "label.created"
 	EventLabelUpdated EventName = "label.updated"
 	EventLabelDeleted EventName = "label.deleted"
+
+	EventTaskArchived       EventName = "task.archived"
+	EventTaskRestored       EventName = "task.restored"
+	EventTaskArchiveDeleted EventName = "task.archive_deleted"
+	EventSettingsUpdated    EventName = "settings.updated"
 )
 
 var eventNames = setOf(
@@ -62,6 +67,7 @@ var eventNames = setOf(
 	EventNoteCreated, EventNoteUpdated, EventNoteDeleted,
 	EventAttachmentAdded,
 	EventLabelCreated, EventLabelUpdated, EventLabelDeleted,
+	EventTaskArchived, EventTaskRestored, EventTaskArchiveDeleted, EventSettingsUpdated,
 )
 
 func setOf[T comparable](vs ...T) map[T]bool {

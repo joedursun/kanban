@@ -20,11 +20,12 @@ func TestListTasksViews(t *testing.T) {
 	newDone := mustCreate(t, s, kanban.CreateTaskInput{Title: "new done"})
 
 	mustMove(t, s, oldDone.ID, kanban.MoveInput{Status: kanban.Done})
-	clk.Advance(kanban.DoneWindow + time.Hour)
+	clk.Advance(30 * 24 * time.Hour)
 	mustMove(t, s, newDone.ID, kanban.MoveInput{Status: kanban.Done})
 	clk.Advance(time.Hour)
 
-	active := idsOf(todo, prog, blocked, review, newDone)
+	// The Active view shows Done tasks of any age. The auto-archive removes old ones.
+	active := idsOf(todo, prog, blocked, review, newDone, oldDone)
 	tests := []struct {
 		view string
 		want []int64

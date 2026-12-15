@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"context"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/joedursun/kanban/internal/kanban"
@@ -19,4 +21,11 @@ func StartNotifier(svc *kanban.Service, w *kanban.Waiter) (done <-chan struct{},
 		return nil, err
 	}
 	return n.done, nil
+}
+
+// AddReadOnlyTool adds a read-only tool name to srv. The tool calls fn with the context of the call.
+func AddReadOnlyTool(srv *mcp.Server, name string, fn func(context.Context) error) {
+	addTool(&toolSet{srv: srv}, name, true, "test tool", func(ctx context.Context, _ struct{}) (struct{}, error) {
+		return struct{}{}, fn(ctx)
+	})
 }

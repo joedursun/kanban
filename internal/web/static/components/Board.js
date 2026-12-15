@@ -5,7 +5,7 @@ import { StatusIcon, Icon } from '../icons.js';
 import { ACTORS, inline, shortDate } from '../format.js';
 import { draggable, dropZone } from '../dnd.js';
 import { useFocus } from './Editable.js';
-import { useStore, createTask, moveTask, openTask, updateTask } from '../store.js';
+import { useStore, createTask, moveTask, openTask, updateTask, openDialog } from '../store.js';
 
 const CARD = 'application/x-kanban-card';
 
@@ -13,6 +13,9 @@ const CARD = 'application/x-kanban-card';
 const VIEW_STATUSES = { active: (s) => s !== 'backlog', backlog: (s) => s === 'backlog' };
 
 const LINK_ICONS = { pr: 'pr', ticket: 'ticket', url: 'url' };
+
+// ARCHIVE_COLUMNS are the columns with a bulk archive button.
+const ARCHIVE_COLUMNS = ['done', 'backlog'];
 
 // Chip is a small pill. A chip with href is a link that opens in a new tab.
 // onRemove adds an x button.
@@ -91,12 +94,15 @@ function Column({ status, tasks }) {
     noLine: status.id === 'done',
     onDrop: ({ id, beforeId, afterId, containerKey }) => moveTask(id, containerKey, beforeId, afterId),
   });
-  return html`<section class="column">
+  return html`<section class="column" data-status=${status.id}>
     <header class="column-head">
       <${StatusIcon} status=${status.id} />
       <span class="column-name">${status.name}</span>
       <span class="count">${tasks.length}</span>
-      <button class="icon-btn add" title=${`Add a task to ${status.name}`} onClick=${() => setAdding(true)}><${Icon} name="plus" /></button>
+      ${ARCHIVE_COLUMNS.includes(status.id) &&
+      html`<button class="icon-btn archive-col" title=${`Archive ${status.name} tickets`} aria-label=${`Archive ${status.name} tickets`}
+        disabled=${!tasks.length} onClick=${() => openDialog({ kind: 'archive', status: status.id })}><${Icon} name="archive" size=${13} /></button>`}
+      <button class="icon-btn add" title=${`Add a task to ${status.name}`} aria-label=${`Add a task to ${status.name}`} onClick=${() => setAdding(true)}><${Icon} name="plus" /></button>
     </header>
     <div class="cards" ...${zone}>
       ${adding && html`<${QuickAdd} status=${status.id} onClose=${() => setAdding(false)} />`}
