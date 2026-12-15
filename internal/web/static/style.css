@@ -59,9 +59,9 @@ code {
 .pill.active { background-color: var(--surface-2); border-color: #4a4d55; }
 .pill.ghost { border-color: transparent; color: var(--muted); }
 .pill.danger { color: var(--danger); }
-select.pill {
+select.pill, .field-value select {
   appearance: none; -webkit-appearance: none;
-  padding-right: 28px;
+  padding: 0 28px 0 10px;
   background-image: url("chevron-down.svg");
   background-repeat: no-repeat;
   background-position: right 10px center;
@@ -175,7 +175,7 @@ input.panel-title { font-size: 18px; font-weight: 600; }
 .field-name { flex: 0 0 64px; color: var(--muted); padding-top: 4px; }
 .field-value { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .field-value select {
-  height: 26px; padding: 0 6px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px;
+  height: 26px; background-color: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px;
 }
 .field-value .pill { height: 22px; font-size: 12px; color: var(--muted); }
 .field-input {
