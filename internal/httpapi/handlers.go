@@ -73,13 +73,15 @@ type meta struct {
 	Limits    limits              `json:"limits"`
 }
 
-// limits are the limits of projects, notes and attachments, so the web UI does not repeat them.
+// limits are the limits of projects, notes, attachments and the archive, so the web UI does not repeat them.
 type limits struct {
 	ProjectDescription int `json:"project_description"`
 	NoteTitle          int `json:"note_title"`
 	NoteBody           int `json:"note_body"`
 	PinnedNotes        int `json:"pinned_notes"`
-	Attachment         int `json:"attachment"` // bytes
+	Attachment         int `json:"attachment"`   // bytes
+	BulkIDs            int `json:"bulk_ids"`     // ids in one archive, restore or delete call
+	ArchivePage        int `json:"archive_page"` // rows in one archive page
 }
 
 type commentEditInput struct {
@@ -121,7 +123,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("GET /api/meta", s.handle(http.StatusOK, func(*http.Request) (any, error) {
 		return meta{Version: kanban.Version, KeyPrefix: kanban.KeyPrefix, Statuses: kanban.StatusList(), Views: kanban.Views,
 			Palette: kanban.Palette, Limits: limits{kanban.ProjectDescriptionMax, kanban.NoteTitleMax, kanban.NoteBodyMax,
-				kanban.PinnedNotesMax, kanban.AttachmentMax}}, nil
+				kanban.PinnedNotesMax, kanban.AttachmentMax, kanban.MaxBulkIDs, kanban.MaxArchivePage}}, nil
 	}))
 	mux.HandleFunc("GET /api/events", s.events)
 
@@ -229,6 +231,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/labels/{id}", s.byID(0, func(ctx context.Context, _ *http.Request, id int64) (any, error) {
 		return nil, svc.DeleteLabel(ctx, id)
 	}))
+
+	s.archiveRoutes(mux)
 
 	mux.Handle("/api/", s.handle(0, func(r *http.Request) (any, error) {
 		return nil, &kanban.Error{Code: kanban.CodeNotFound, Message: "no route for " + r.Method + " " + r.URL.Path}

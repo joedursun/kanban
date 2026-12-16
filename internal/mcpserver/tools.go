@@ -196,6 +196,36 @@ type taskRefIn struct {
 	Task string `json:"task" jsonschema:"task key such as K-12, or the number 12"`
 }
 
+type searchArchiveIn struct {
+	Query        string   `json:"query,omitempty" jsonschema:"words; each word must match the start of a word in the title, description, comments, checklists or link labels; a task key such as K-12 also matches that task"`
+	Project      string   `json:"project,omitempty" jsonschema:"project name or id; 0 or none means tasks with no project"`
+	Labels       []string `json:"labels,omitempty" jsonschema:"label names or ids; a task must have all of them"`
+	CreatedFrom  string   `json:"created_from,omitempty" jsonschema:"RFC3339 time, or YYYY-MM-DD as a UTC day"`
+	CreatedTo    string   `json:"created_to,omitempty" jsonschema:"RFC3339 time, or YYYY-MM-DD as a UTC day; exclusive"`
+	ArchivedFrom string   `json:"archived_from,omitempty" jsonschema:"RFC3339 time, or YYYY-MM-DD as a UTC day"`
+	ArchivedTo   string   `json:"archived_to,omitempty" jsonschema:"RFC3339 time, or YYYY-MM-DD as a UTC day; exclusive"`
+	Limit        int      `json:"limit,omitempty" jsonschema:"rows per page; default 50, at most 200"`
+	Cursor       string   `json:"cursor,omitempty" jsonschema:"next_cursor of the earlier page"`
+}
+
+// archiveFilter turns the input of search_archive into a filter.
+func (in searchArchiveIn) archiveFilter() (kanban.ArchiveFilter, error) {
+	f := kanban.ArchiveFilter{Query: in.Query, Project: in.Project, Labels: in.Labels, Limit: in.Limit, Cursor: in.Cursor}
+	var err error
+	for _, d := range []struct {
+		field, v string
+		dst      **time.Time
+	}{
+		{"created_from", in.CreatedFrom, &f.CreatedFrom}, {"created_to", in.CreatedTo, &f.CreatedTo},
+		{"archived_from", in.ArchivedFrom, &f.ArchivedFrom}, {"archived_to", in.ArchivedTo, &f.ArchivedTo},
+	} {
+		if *d.dst, err = kanban.ParseTimeParam(d.field, d.v); err != nil {
+			return f, err
+		}
+	}
+	return f, nil
+}
+
 type deleteTaskIn struct {
 	taskRefIn
 	actorIn
@@ -374,7 +404,7 @@ func optionalRef(ref string) (*int64, error) {
 
 func addTools(ts *toolSet, svc *kanban.Service) {
 	addTool(ts, "list_tasks", true,
-		"List tasks on the board as summaries. A summary has `id`, `key`, `title`, `status`, `assignee`, `assignee_name`, `position`, the project name in `project` if the task has a project, the label names in `labels`, `links`, `checklist_progress`, `comment_count`, and `completed_at`. `view` is `active` (default: todo, in_progress, blocked, in_review, and tasks done in the last 14 days), `backlog`, or `all`. `assignee` is `user` or `agent`, and `assignee: agent` lists all agent tasks in board order, with and without a worker name. An empty `assignee_name` does not filter. `assignee_name` `none` lists the agent tasks with no name, and a worker name lists the tasks of that worker. `query` matches title, description, and link labels, and a task key such as K-12 also matches that one task. So a Linear ticket ID such as PRO-1256 finds every task linked to that ticket. A summary has no description, so call get_task to read the description, checklists, and comments.",
+		"List tasks on the board as summaries. A summary has `id`, `key`, `title`, `status`, `assignee`, `assignee_name`, `position`, the project name in `project` if the task has a project, the label names in `labels`, `links`, `checklist_progress`, `comment_count`, and `completed_at`. `view` is `active` (default: todo, in_progress, blocked, in_review, and done), `backlog`, or `all`. `assignee` is `user` or `agent`, and `assignee: agent` lists all agent tasks in board order, with and without a worker name. An empty `assignee_name` does not filter. `assignee_name` `none` lists the agent tasks with no name, and a worker name lists the tasks of that worker. `query` matches title, description, and link labels, and a task key such as K-12 also matches that one task. So a Linear ticket ID such as PRO-1256 finds every task linked to that ticket. A summary has no description, so call get_task to read the description, checklists, and comments.",
 		func(ctx context.Context, in listTasksIn) (TaskList, error) {
 			f := kanban.TaskFilter{View: in.View, Project: in.Project, Labels: in.Labels, Assignee: in.Assignee, AssigneeName: in.AssigneeName, Query: in.Query}
 			for _, st := range in.Status {
@@ -395,6 +425,26 @@ func addTools(ts *toolSet, svc *kanban.Service) {
 		"Read one task with its description, links, all checklists, and comments. `comments` is a list of threads, oldest first. Each thread has `replies`, and each comment has `author` (`user` or `agent`). Each checklist has `ordered` and `next_item_id`. Each item has `id`, `done`, and `blocked`. Call this before you edit a task or its checklists. For a task with a project, `project_context` has the project `description`, `pinned_notes` in full, and `other_notes` with the `id` and `title` of each other note. A note title states a fact. Call list_project_notes with `ids` to read the other notes that apply to your work. A `[name](/api/attachments/N)` reference in the text is a file that the user attached.",
 		func(ctx context.Context, in taskRefIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) { return svc.GetTask(ctx, id) })
+		})
+
+	addTool(ts, "search_archive", true,
+		"Find archived tasks. An archived task is not on the board, and list_tasks does not show it. The result has `tasks`, newest archived first, `total`, the count of all matches, and `next_cursor`; pass it as `cursor` to read the next page, and an empty `next_cursor` means the last page. Each row has `id`, `key`, `title`, `status`, `assignee`, `assignee_name`, `project`, `labels`, `comment_count`, `attachment_count`, `created_at`, `completed_at`, `archived_at`, `on_board`, true when the board also has a task with this key, and `match`, the first hit of `query` outside the title. Call get_archived_task to read one task.",
+		func(ctx context.Context, in searchArchiveIn) (kanban.ArchivePage, error) {
+			f, err := in.archiveFilter()
+			if err != nil {
+				return kanban.ArchivePage{}, err
+			}
+			return svc.SearchArchive(ctx, f)
+		})
+
+	addTool(ts, "get_archived_task", true,
+		"Read one archived task with its description, links, checklists, comments and attachments, as get_task shows a live task, plus `archived_at` and `on_board`. It is read only. Only the user can restore an archived task to the board.",
+		func(ctx context.Context, in taskRefIn) (kanban.ArchivedTask, error) {
+			id, err := kanban.ParseTaskRef(in.Task)
+			if err != nil {
+				return kanban.ArchivedTask{}, err
+			}
+			return svc.GetArchivedTask(ctx, id)
 		})
 
 	addTool(ts, "create_task", false,

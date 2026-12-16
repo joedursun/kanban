@@ -56,25 +56,35 @@ func (s *Service) StartPrune(ctx context.Context, retention time.Duration, onErr
 	if retention <= 0 {
 		return func() {}
 	}
-	prune := func() {
+	prune := func(ctx context.Context) {
 		if _, err := s.PruneEvents(ctx, retention); err != nil && onErr != nil {
 			onErr(err)
 		}
 	}
-	prune()
+	prune(ctx)
+	return startLoop(ctx, cmp.Or(s.pruneEvery, PruneInterval), nil, nil, prune)
+}
+
+// startLoop runs fn in a new goroutine at each tick and at each value of kick, until ctx ends.
+// The tick is every, or each value of tick when tick is not nil. stop ends the goroutine and waits for it.
+func startLoop(ctx context.Context, every time.Duration, tick <-chan time.Time, kick <-chan struct{}, fn func(context.Context)) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		tick := time.NewTicker(cmp.Or(s.pruneEvery, PruneInterval))
-		defer tick.Stop()
+		if tick == nil {
+			t := time.NewTicker(every)
+			defer t.Stop()
+			tick = t.C
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-tick.C:
-				prune()
+			case <-tick:
+			case <-kick:
 			}
+			fn(ctx)
 		}
 	}()
 	return func() { cancel(); <-done }

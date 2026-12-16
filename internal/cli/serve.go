@@ -49,6 +49,7 @@ func (a *app) serveCmd() *cobra.Command {
 			defer ln.Close()
 			return a.withService(func(svc *kanban.Service) error {
 				defer startPrune(cmd, svc, keep)()
+				defer startArchive(cmd, svc)()
 				log := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
 				opts := httpapi.Options{Logger: log, MCP: []mcpserver.Option{mcpserver.WithMaxWait(maxWait)}}
 				if dev {

@@ -144,13 +144,16 @@ func TestRoutes(t *testing.T) {
 	}{
 		{"meta", "GET", "/api/meta", nil, 200, func(t *testing.T, r response) {
 			wantKeys(t, object(t, r.body), "version", "key_prefix", "statuses", "views", "palette", "limits")
-			wantKeys(t, object(t, r.body)["limits"].(map[string]any), "project_description", "note_title", "note_body", "pinned_notes", "attachment")
+			wantKeys(t, object(t, r.body)["limits"].(map[string]any), "project_description", "note_title", "note_body", "pinned_notes", "attachment",
+				"bulk_ids", "archive_page")
 			type limits struct {
 				ProjectDescription int `json:"project_description"`
 				NoteTitle          int `json:"note_title"`
 				NoteBody           int `json:"note_body"`
 				PinnedNotes        int `json:"pinned_notes"`
 				Attachment         int `json:"attachment"`
+				BulkIDs            int `json:"bulk_ids"`
+				ArchivePage        int `json:"archive_page"`
 			}
 			meta := decodeStrict[struct {
 				Version   string              `json:"version"`
@@ -160,7 +163,8 @@ func TestRoutes(t *testing.T) {
 				Palette   []string            `json:"palette"`
 				Limits    limits              `json:"limits"`
 			}](t, r.body)
-			want := limits{kanban.ProjectDescriptionMax, kanban.NoteTitleMax, kanban.NoteBodyMax, kanban.PinnedNotesMax, kanban.AttachmentMax}
+			want := limits{kanban.ProjectDescriptionMax, kanban.NoteTitleMax, kanban.NoteBodyMax, kanban.PinnedNotesMax, kanban.AttachmentMax,
+				kanban.MaxBulkIDs, kanban.MaxArchivePage}
 			if meta.Version != kanban.Version || meta.KeyPrefix != "K" ||
 				!slices.Equal(meta.Statuses, kanban.StatusList()) || !slices.Equal(meta.Views, kanban.Views) ||
 				!slices.Equal(meta.Palette, kanban.Palette) || meta.Limits != want {

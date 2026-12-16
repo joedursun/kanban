@@ -60,7 +60,7 @@ func (s *Service) AddAttachment(ctx context.Context, taskID int64, name string, 
 	return a, err
 }
 
-// GetAttachment returns an attachment and its bytes.
+// GetAttachment returns an attachment and its bytes. It falls back to the archive.
 func (s *Service) GetAttachment(ctx context.Context, id int64) (Attachment, []byte, error) {
 	a := Attachment{ID: id, URL: attachmentURL(id)}
 	var data []byte
@@ -77,6 +77,12 @@ func (s *Service) GetAttachment(ctx context.Context, id int64) (Attachment, []by
 		a.CreatedAt, err = parseTime(created)
 		return err
 	})
+	if CodeOf(err) == CodeNotFound {
+		// An attachment of an archived task still shows.
+		if arcA, arcData, arcErr := s.archivedAttachment(ctx, id); arcErr == nil {
+			return arcA, arcData, nil
+		}
+	}
 	if err != nil {
 		return Attachment{}, nil, err
 	}

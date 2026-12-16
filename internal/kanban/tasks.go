@@ -50,7 +50,7 @@ func (s *Service) filterSQL(ctx context.Context, tx *txn, f TaskFilter) (string,
 	}
 	switch f.View {
 	case "", "active":
-		add("t.status != ? AND (t.status != ? OR t.completed_at >= ?)", Backlog, Done, formatTime(s.now().Add(-DoneWindow)))
+		add("t.status != ?", Backlog)
 	case "backlog":
 		add("t.status = ?", Backlog)
 	case "all":
@@ -130,6 +130,9 @@ func (s *Service) GetTask(ctx context.Context, id int64) (Task, error) {
 		task.ProjectContext, err = loadProjectContext(ctx, tx, task.Project.ID)
 		return err
 	})
+	if CodeOf(err) == CodeNotFound {
+		err = s.archivedHint(ctx, id, err)
+	}
 	return task, err
 }
 
@@ -279,24 +282,38 @@ func (s *Service) DeleteTask(ctx context.Context, id int64) error {
 		if err != nil {
 			return err
 		}
-		var checklists, attachments int
-		if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM checklists WHERE task_id = ?),
-  (SELECT count(*) FROM attachments WHERE task_id = ?)`, id, id).Scan(&checklists, &attachments); err != nil {
+		p, err := taskCounts(ctx, tx, task)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM tasks WHERE id = ?", id); err != nil {
+		if err := deleteTaskRow(ctx, tx, task); err != nil {
 			return err
 		}
-		if err := closeGap(ctx, tx, task.Status, task.Position); err != nil {
-			return err
-		}
-		p := payload{"status": task.Status, "assignee": task.Assignee, "assignee_name": task.AssigneeName, "counts": payload{
-			"comments": task.CommentCount, "checklists": checklists, "items": task.ChecklistProgress.Total, "attachments": attachments,
-		}}
-		cutList(p, "labels", labelNamesOf(task.Labels))
 		tx.emit(EventTaskDeleted, onDeletedTask(task), p)
 		return nil
 	})
+}
+
+// taskCounts returns the event payload of a task that leaves the board: status, assignee, labels and counts.
+func taskCounts(ctx context.Context, tx *txn, task Task) (payload, error) {
+	var checklists, attachments int
+	if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM checklists WHERE task_id = ?),
+  (SELECT count(*) FROM attachments WHERE task_id = ?)`, task.ID, task.ID).Scan(&checklists, &attachments); err != nil {
+		return nil, err
+	}
+	p := payload{"status": task.Status, "assignee": task.Assignee, "assignee_name": task.AssigneeName, "counts": payload{
+		"comments": task.CommentCount, "checklists": checklists, "items": task.ChecklistProgress.Total, "attachments": attachments,
+	}}
+	cutList(p, "labels", labelNamesOf(task.Labels))
+	return p, nil
+}
+
+// deleteTaskRow deletes the live row of task and closes the gap in its column.
+func deleteTaskRow(ctx context.Context, tx *txn, task Task) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM tasks WHERE id = ?", task.ID); err != nil {
+		return err
+	}
+	return closeGap(ctx, tx, task.Status, task.Position)
 }
 
 // emitCreated emits task.created with a snapshot of the new task. It emits no child events.

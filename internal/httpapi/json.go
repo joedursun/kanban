@@ -22,10 +22,11 @@ var (
 )
 
 var statusOf = map[string]int{
-	kanban.CodeInvalid:   http.StatusBadRequest,
-	kanban.CodeNotFound:  http.StatusNotFound,
-	kanban.CodeConflict:  http.StatusConflict,
-	kanban.CodeForbidden: http.StatusForbidden,
+	kanban.CodeInvalid:     http.StatusBadRequest,
+	kanban.CodeNotFound:    http.StatusNotFound,
+	kanban.CodeConflict:    http.StatusConflict,
+	kanban.CodeForbidden:   http.StatusForbidden,
+	kanban.CodeUnavailable: http.StatusServiceUnavailable,
 }
 
 func badRequest(format string, args ...any) error {

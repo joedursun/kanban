@@ -46,7 +46,7 @@ With the server running, register its MCP endpoint:
 claude mcp add --transport http --scope user kanban http://127.0.0.1:4747/mcp
 ```
 
-If you would rather not keep a server running, Claude Code can start the MCP server itself over stdio. It has the same 20 tools and reads the same database file.
+If you would rather not keep a server running, Claude Code can start the MCP server itself over stdio. It has the same 22 tools and reads the same database file.
 
 ```sh
 claude mcp add --scope user kanban -- kanban mcp
@@ -60,7 +60,7 @@ Then assign a task to the agent in the UI and ask Claude Code to work its kanban
 
 A task has a key such as `K-12`, a title, a description, a status, an assignee with an optional worker name, an optional project, labels, links, checklists, and comments.
 
-The board has six columns: Backlog, Todo, In Progress, Blocked, In Review, and Done. The Active view hides Backlog and shows Done tasks for 14 days after you complete them. The Backlog and All views show the rest.
+The board has six columns: Backlog, Todo, In Progress, Blocked, In Review, and Done. The Active view shows all columns except Backlog. The Backlog and All views show the rest. A Done task stays on the board until it goes to the [archive](#archive).
 
 - **Cards.** Drag a card to move it between columns or to reorder it in a column. The `+` in a column header adds a task. Type a title, press Enter, and type the next one.
 - **Assignee.** Each task belongs to you or to the agent. When a coordinator assigns a task to a worker agent, the chip also shows the worker name, for example `Agent · worker-k31`. Click the chip on a card to switch. A card of the agent has an accent line on its left edge, and the Everyone, Mine, and Agent tabs filter the board.
@@ -317,9 +317,67 @@ By default, CLI writes show as `user`. An agent that runs the CLI sets `KANBAN_A
 
 `kanban --help` lists the commands, and each one has its own `--help`.
 
+## Archive
+
+A Done task goes to the archive 14 days after you complete it. An archived task keeps its key, description, links, checklists, comments, and attachments. It is not on the board, and `list_tasks` does not show it. Open the Archive tab to search the archive, read a task, restore it, or delete it for good. A restored task gets its key back, and its 14 days start again from the restore.
+
+`kanban serve` and `kanban mcp` archive old Done tasks when they start and then each hour. To change the 14 days, open Settings in the UI or run `kanban settings --auto-archive-days 30`. The value `0` stops the automatic archive. To archive tasks yourself, use the archive button in the header of the Done and Backlog columns, "Archive task" in the task panel, or `kanban archive add`.
+
+Agents can only read the archive. The MCP tools `search_archive` and `get_archived_task` find and read archived tasks, and `get_task` on an archived key tells the agent to use them. Archive, restore, and delete are for the user only, so the CLI refuses them when `KANBAN_ACTOR` names an agent.
+
+The archive is in the folder `archive` next to the board file:
+
+| File | Content |
+| --- | --- |
+| `archive/archive.db` | The archived tasks and their attachments. |
+| `archive/archive-copy.db` | A rolling copy of `archive.db`. Kanban makes a new one after each delete, and after other changes at most every 6 hours. |
+
+The archive belongs to one board file. A new board file in the same directory does not take it.
+
+```sh
+kanban archive add K-12 K-13      # move tasks to the archive
+kanban archive list -q postg      # search; -p, -l, --archived-from and --created-from filter
+kanban archive show K-12
+kanban archive restore K-12
+kanban archive rm K-12 --yes      # delete for good, with comments and attachments
+kanban archive status
+kanban archive verify             # full check; exit 1 when the archive is not clean
+kanban archive recover
+kanban settings --auto-archive-days 30
+```
+
+### Back up or move a board
+
+Stop all kanban processes first. These are `kanban serve`, `kanban mcp`, and CLI commands. Then copy the board file and its `archive` folder together, for example the full directory:
+
+```sh
+cp -Rp ~/.kanban /path/to/backup
+```
+
+Do not copy the files while kanban runs. A task that moves between the board and the archive during the copy can be missing from the backup. To restore, stop kanban and copy both back. The next start removes the archive copy of each task that is also on the board. When the archive copy is newer, it keeps both, and `kanban archive status` lists the task as a conflict.
+
+To move a board, move the board file and its `archive` folder together and keep the file name. With a different file name, `kanban archive status` shows the state `foreign`.
+
+### A damaged archive
+
+When `kanban archive status` shows `damaged` or `missing`, the board still works, and the archive calls fail. Stop the other kanban processes, then run:
+
+```sh
+kanban archive recover
+kanban archive verify
+```
+
+`recover` builds a new `archive.db` from `archive-copy.db`. Then it adds each readable task of the damaged files that the copy does not have. The report lists these tasks, the tasks that it could not read, and a note for each file that it could not read in full. It renames the damaged files to `archive.db.damaged-<time>` and does not delete them. A copy from before a delete brings the deleted task back. If the copy is missing or damaged too, `kanban archive recover --empty` starts with an empty archive and still adds the readable tasks.
+
+To clean up, delete the `archive.db.damaged-*` files when `verify` is clean and the archive has the tasks that you expect. To make the archive smaller, delete tasks for good with `kanban archive rm`.
+
+### Known limits of the search
+
+The search matches the start of a word and ignores accents, so `postg` finds `Postgres` and `gres` does not. In Chinese, Japanese, or Korean text, the search finds a word only at the start of a run of these characters.
+
 ## Data, backups, and upgrades
 
-The database is `~/.kanban/kanban.db`. Set `KANBAN_DB` or pass `--db` to use a different file. `kanban` creates the directory with mode 0700 and the file with mode 0600. SQLite runs in WAL mode, so `kanban.db-wal` and `kanban.db-shm` can appear next to it. To copy the database by hand, stop all kanban processes first.
+The database is `~/.kanban/kanban.db`. Set `KANBAN_DB` or pass `--db` to use a different file. `kanban` creates the directory with mode 0700 and the file with mode 0600. SQLite runs in WAL mode, so `kanban.db-wal` and `kanban.db-shm` can appear next to it. To copy the database by hand, stop all kanban processes first, and copy the `archive` folder with it. See [Back up or move a board](#back-up-or-move-a-board).
 
 A new binary upgrades the schema when it opens the database. Before it changes a database that has data, it writes a full copy next to it, for example `kanban.db.v4-20260724T150405Z-4242.bak`. If the copy fails, no migration runs. If a migration fails, the binary rolls it back and the error names the file and the backup.
 
@@ -363,7 +421,7 @@ The layout:
 - `main.go` calls the CLI.
 - `internal/cli` has the Cobra commands.
 - `internal/kanban` has all task logic and all SQL. The other packages are thin callers of it.
-- `internal/kanban/migrations` has the numbered schema files.
+- `internal/kanban/migrations` has the numbered schema files. `internal/kanban/archive_migrations` has the schema files of the archive.
 - `internal/httpapi` has the REST API, the event stream, and the security checks.
 - `internal/mcpserver` has the MCP tools and the agent instructions.
 - `internal/web/static` has the UI.

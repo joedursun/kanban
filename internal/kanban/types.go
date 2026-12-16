@@ -8,9 +8,6 @@ import (
 // Version is set at build time with -ldflags -X.
 var Version = "dev"
 
-// DoneWindow is how long a done task stays in the active view.
-const DoneWindow = 14 * 24 * time.Hour
-
 // Status is the column of a task.
 type Status string
 
@@ -303,4 +300,176 @@ type Attachment struct {
 	Size        int64     `json:"size"`
 	URL         string    `json:"url"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// MaxBulkIDs is the limit of ids in one archive, restore or delete call.
+const MaxBulkIDs = 1000
+
+// ArchiveState is the state of the archive file.
+type ArchiveState string
+
+const (
+	ArchiveOK      ArchiveState = "ok"
+	ArchiveNone    ArchiveState = "none"    // no archive yet; the first archive call makes it
+	ArchiveMissing ArchiveState = "missing" // the board had an archive and the file is gone; run recover
+	ArchiveDamaged ArchiveState = "damaged" // open, schema read or integrity check failed
+	ArchiveTooNew  ArchiveState = "too_new" // user_version above this binary
+	ArchiveForeign ArchiveState = "foreign" // bound to another live file
+)
+
+// BulkResult is the result of an archive, restore or delete call.
+type BulkResult struct {
+	Keys    []string   `json:"keys"`    // done, in input order; never nil
+	Skipped []BulkSkip `json:"skipped"` // never nil
+}
+
+// BulkSkip is one id that a bulk call did not change.
+type BulkSkip struct {
+	Key     string `json:"key"`
+	Code    string `json:"code"` // not_found, conflict, internal
+	Message string `json:"message"`
+}
+
+// ArchivedLabel is a label of an archived task. It has no live id.
+type ArchivedLabel struct {
+	Name  string `json:"name"`
+	Color string `json:"color"`
+}
+
+// Archive limits and periods.
+const (
+	DefaultAutoArchiveDays = 14   // auto_archive_days of a new board
+	AutoArchiveDaysMax     = 3650 // the highest auto_archive_days
+	ArchiveCheckInterval   = time.Hour
+)
+
+// ArchiveStatus is the state of the archive and its rolling copy.
+type ArchiveStatus struct {
+	State     ArchiveState `json:"state"`
+	Message   string       `json:"message"` // "" for ok and none; else the reason and the command to run
+	Path      string       `json:"path"`
+	CopyPath  string       `json:"copy_path"`
+	CopyAt    *time.Time   `json:"copy_at"`    // start time of the snapshot in the copy
+	CheckedAt *time.Time   `json:"checked_at"` // last full integrity check in this process
+	Tasks     int          `json:"tasks"`
+	Bytes     int64        `json:"bytes"`     // size of archive.db plus its WAL file
+	Conflicts []string     `json:"conflicts"` // keys in both files that both stay; never nil
+}
+
+// Settings are the board settings that all processes share.
+type Settings struct {
+	AutoArchiveDays int `json:"auto_archive_days"` // 0 turns auto-archive off
+}
+
+// SettingsInput changes settings. A nil field keeps the value.
+type SettingsInput struct {
+	AutoArchiveDays *int `json:"auto_archive_days"`
+}
+
+// VerifyReport is the result of the full check of the archive.
+type VerifyReport struct {
+	Status       ArchiveStatus `json:"status"`
+	Integrity    []string      `json:"integrity"`     // rows of PRAGMA integrity_check; ["ok"] when clean
+	IndexOK      bool          `json:"index_ok"`      // the search index matched the rows
+	IndexRebuilt bool          `json:"index_rebuilt"` // the check rebuilt the search index
+	BadRows      []string      `json:"bad_rows"`      // keys whose doc or attachments fail the check; never nil
+	Settle       SettleReport  `json:"settle"`
+}
+
+// RecoverReport is the result of a recover of the archive.
+type RecoverReport struct {
+	MovedTo  string     `json:"moved_to"`  // new name of the damaged file, "" when it was missing
+	CopyAt   *time.Time `json:"copy_at"`   // start time of the snapshot in the copy; nil with no copy
+	FromCopy int        `json:"from_copy"` // rows from archive-copy.db
+	Salvaged []string   `json:"salvaged"`  // keys read from the damaged file that the copy did not have or had older
+	Lost     []string   `json:"lost"`      // keys of the damaged file that recover did not take
+	Notes    []string   `json:"notes"`     // one line for each part of a damaged file that did not read; never nil
+}
+
+// SettleReport is the result of the cleanup of tickets that are in both files.
+type SettleReport struct {
+	Removed   []string `json:"removed"`   // keys whose archive copy the cleanup deleted
+	Conflicts []string `json:"conflicts"` // keys kept in both files
+}
+
+// Limits of an archive search page.
+const (
+	DefaultArchivePage = 50
+	MaxArchivePage     = 200
+)
+
+// ArchivePreviewInput selects the live tasks that a bulk archive of one column takes.
+type ArchivePreviewInput struct {
+	Status        Status     // done or backlog
+	Filter        TaskFilter // the board filters; View and Status are ignored
+	OlderThanDays int        // 0: no age limit; else 1 to AutoArchiveDaysMax
+}
+
+// ArchivePreview is the count and the ids that a bulk archive takes.
+type ArchivePreview struct {
+	Status      Status     `json:"status"`
+	Count       int        `json:"count"`     // all matching tasks
+	IDs         []int64    `json:"ids"`       // oldest first, at most MaxBulkIDs; never nil
+	Truncated   bool       `json:"truncated"` // Count > len(IDs)
+	From        *time.Time `json:"from"`      // oldest completed_at (done) or updated_at (backlog) in IDs
+	To          *time.Time `json:"to"`        // newest in IDs
+	Projects    int        `json:"projects"`  // distinct projects in IDs; no project does not count
+	Comments    int        `json:"comments"`
+	Attachments int        `json:"attachments"`
+}
+
+// ArchiveFilter selects archived tasks. Each field that is set must match.
+type ArchiveFilter struct {
+	Query        string   // words; each word must match the start of a word in the task
+	Project      string   // "" any; "0" or "none" no project; else live id or name
+	Labels       []string // live ids or names; the task must have all
+	CreatedFrom  *time.Time
+	CreatedTo    *time.Time // exclusive
+	ArchivedFrom *time.Time
+	ArchivedTo   *time.Time // exclusive
+	Limit        int        // 0: DefaultArchivePage; above MaxArchivePage: MaxArchivePage
+	Cursor       string     // "" or next_cursor of the earlier page
+}
+
+// ArchivePage is one page of archived tasks, newest archived first.
+type ArchivePage struct {
+	Tasks      []ArchivedSummary `json:"tasks"` // never nil; archived_at DESC, id DESC
+	Total      int               `json:"total"` // all matching tasks
+	NextCursor string            `json:"next_cursor"`
+}
+
+// ArchivedSummary is a row of an archive search.
+type ArchivedSummary struct {
+	ID              int64           `json:"id"`
+	Key             string          `json:"key"`
+	Title           string          `json:"title"`
+	Status          Status          `json:"status"`
+	Assignee        Author          `json:"assignee"`
+	AssigneeName    string          `json:"assignee_name"`
+	Project         *ProjectRef     `json:"project"` // archived id, name and color
+	Labels          []ArchivedLabel `json:"labels"`  // never nil, sorted by name
+	CommentCount    int             `json:"comment_count"`
+	AttachmentCount int             `json:"attachment_count"`
+	CreatedAt       time.Time       `json:"created_at"`
+	CompletedAt     *time.Time      `json:"completed_at"`
+	ArchivedAt      time.Time       `json:"archived_at"`
+	OnBoard         bool            `json:"on_board"` // the live file has a task with this id
+	Match           *Match          `json:"match"`    // nil with no query or when the title matches
+}
+
+// Match is the first query hit outside the title. Before+Hit+After is at most 160 characters of one line.
+type Match struct {
+	Field  string `json:"field"` // description, comment, checklist, link
+	Before string `json:"before"`
+	Hit    string `json:"hit"`
+	After  string `json:"after"`
+}
+
+// ArchivedTask is an archived task with its content.
+type ArchivedTask struct {
+	Task                        // Checklists and Comments set; ProjectContext nil; Position 0
+	Labels      []ArchivedLabel `json:"labels"` // never nil; replaces Task.Labels
+	ArchivedAt  time.Time       `json:"archived_at"`
+	OnBoard     bool            `json:"on_board"`
+	Attachments []Attachment    `json:"attachments"` // never nil
 }

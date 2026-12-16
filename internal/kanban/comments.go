@@ -144,7 +144,7 @@ func loadComments(ctx context.Context, tx *txn, taskID int64) ([]Thread, error) 
 	err := eachRow(ctx, tx, "SELECT id, parent_id, author, body, created_at, edited_at FROM comments WHERE task_id = ? ORDER BY id",
 		[]any{taskID}, func(rows *sql.Rows) error {
 			var c Comment
-			var parent sql.NullInt64
+			var parent *int64
 			var created string
 			var edited sql.NullString
 			if err := rows.Scan(&c.ID, &parent, &c.Author, &c.Body, &created, &edited); err != nil {
@@ -161,14 +161,21 @@ func loadComments(ctx context.Context, tx *txn, taskID int64) ([]Thread, error) 
 				}
 				c.EditedAt = &e
 			}
-			// index holds only top-level comments. A row whose parent is missing or is a reply shows as its own thread.
-			if i, ok := index[parent.Int64]; parent.Valid && ok {
-				out[i].Replies = append(out[i].Replies, c)
-				return nil
-			}
-			index[c.ID] = len(out)
-			out = append(out, Thread{Comment: c, Replies: []Comment{}})
+			out = addToThread(out, index, c, parent)
 			return nil
 		})
 	return out, err
+}
+
+// addToThread adds c to out as a reply when parent is a thread in index, else as a new thread.
+// index holds only top-level comments. A comment whose parent is missing or is a reply shows as its own thread.
+func addToThread(out []Thread, index map[int64]int, c Comment, parent *int64) []Thread {
+	if parent != nil {
+		if i, ok := index[*parent]; ok {
+			out[i].Replies = append(out[i].Replies, c)
+			return out
+		}
+	}
+	index[c.ID] = len(out)
+	return append(out, Thread{Comment: c, Replies: []Comment{}})
 }

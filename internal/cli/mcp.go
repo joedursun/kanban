@@ -37,6 +37,7 @@ func (a *app) mcpCmd() *cobra.Command {
 				ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 				defer stop()
 				defer startPrune(cmd, svc, keep)()
+				defer startArchive(cmd, svc)()
 				waiter := kanban.NewWaiter(svc, 0)
 				defer waiter.Close()
 				context.AfterFunc(ctx, waiter.Close)

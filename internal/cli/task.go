@@ -21,54 +21,57 @@ func (a *app) taskCmd() *cobra.Command {
 
 // printTask prints one task with its links, checklists, and comments.
 func (a *app) printTask(t kanban.Task) error {
-	return a.print(t, func(w io.Writer) {
-		fmt.Fprintf(w, "%s  %s\nstatus: %s\nassignee: %s\n", t.Key, t.Title, t.Status, assigneeText(t))
-		if t.Project != nil {
-			fmt.Fprintf(w, "project: %s\n", t.Project.Name)
+	return a.print(t, func(w io.Writer) { printTaskBody(w, t) })
+}
+
+// printTaskBody prints the text of one task.
+func printTaskBody(w io.Writer, t kanban.Task) {
+	fmt.Fprintf(w, "%s  %s\nstatus: %s\nassignee: %s\n", t.Key, t.Title, t.Status, assigneeText(t))
+	if t.Project != nil {
+		fmt.Fprintf(w, "project: %s\n", t.Project.Name)
+	}
+	if len(t.Labels) > 0 {
+		names := make([]string, len(t.Labels))
+		for i, l := range t.Labels {
+			names[i] = l.Name
 		}
-		if len(t.Labels) > 0 {
-			names := make([]string, len(t.Labels))
-			for i, l := range t.Labels {
-				names[i] = l.Name
+		fmt.Fprintf(w, "labels: %s\n", strings.Join(names, ", "))
+	}
+	for _, l := range t.Links {
+		fmt.Fprintln(w, strings.TrimSpace("link: "+l.Label+" "+l.URL))
+	}
+	if t.Description != "" {
+		fmt.Fprintf(w, "\n%s\n", t.Description)
+	}
+	for _, cl := range t.Checklists {
+		ordered := ""
+		if cl.Ordered {
+			ordered = " (ordered)"
+		}
+		fmt.Fprintf(w, "\n%s%s\n", cmp.Or(cl.Title, "Checklist"), ordered)
+		for i, it := range cl.Items {
+			mark, note := " ", ""
+			if it.Done {
+				mark = "x"
 			}
-			fmt.Fprintf(w, "labels: %s\n", strings.Join(names, ", "))
-		}
-		for _, l := range t.Links {
-			fmt.Fprintln(w, strings.TrimSpace("link: "+l.Label+" "+l.URL))
-		}
-		if t.Description != "" {
-			fmt.Fprintf(w, "\n%s\n", t.Description)
-		}
-		for _, cl := range t.Checklists {
-			ordered := ""
-			if cl.Ordered {
-				ordered = " (ordered)"
+			if it.Blocked {
+				note = "  (blocked)"
 			}
-			fmt.Fprintf(w, "\n%s%s\n", cmp.Or(cl.Title, "Checklist"), ordered)
-			for i, it := range cl.Items {
-				mark, note := " ", ""
-				if it.Done {
-					mark = "x"
-				}
-				if it.Blocked {
-					note = "  (blocked)"
-				}
-				fmt.Fprintf(w, "  [%s] %d. %s%s\n", mark, i+1, it.Text, note)
-			}
+			fmt.Fprintf(w, "  [%s] %d. %s%s\n", mark, i+1, it.Text, note)
 		}
-		if len(t.Comments) > 0 {
-			fmt.Fprintf(w, "\nComments (%d)\n", t.CommentCount)
+	}
+	if len(t.Comments) > 0 {
+		fmt.Fprintf(w, "\nComments (%d)\n", t.CommentCount)
+	}
+	for _, th := range t.Comments {
+		printComment(w, th.Comment, "  ")
+		for _, r := range th.Replies {
+			printComment(w, r, "      ")
 		}
-		for _, th := range t.Comments {
-			printComment(w, th.Comment, "  ")
-			for _, r := range th.Replies {
-				printComment(w, r, "      ")
-			}
-		}
-		if pc := t.ProjectContext; pc != nil {
-			printProjectContext(w, t.Project.Name, pc)
-		}
-	})
+	}
+	if pc := t.ProjectContext; pc != nil {
+		printProjectContext(w, t.Project.Name, pc)
+	}
 }
 
 // printProjectContext prints the project description, the pinned notes in full, and the titles of the other notes.

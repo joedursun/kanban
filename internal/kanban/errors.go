@@ -6,10 +6,11 @@ import (
 )
 
 const (
-	CodeInvalid   = "invalid"
-	CodeNotFound  = "not_found"
-	CodeConflict  = "conflict"
-	CodeForbidden = "forbidden"
+	CodeInvalid     = "invalid"
+	CodeNotFound    = "not_found"
+	CodeConflict    = "conflict"
+	CodeForbidden   = "forbidden"
+	CodeUnavailable = "unavailable" // the archive cannot be used now
 )
 
 // Error is an error that callers can show to the user.
@@ -47,6 +48,10 @@ func conflict(format string, args ...any) *Error {
 
 func forbidden(format string, args ...any) *Error {
 	return &Error{Code: CodeForbidden, Message: fmt.Sprintf(format, args...)}
+}
+
+func unavailable(format string, args ...any) *Error {
+	return &Error{Code: CodeUnavailable, Message: fmt.Sprintf(format, args...)}
 }
 
 // checkStatus returns an invalid error that lists the valid statuses when s is unknown.

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -33,6 +34,21 @@ type Service struct {
 	// the row read. Both are nil outside tests.
 	pruneHook  func()
 	eventsHook func()
+
+	path string    // the live file
+	arc  arcHandle // the archive; see archive.go
+	// arcBatchBytes is 0 for archiveBatchBytes. Tests set it.
+	arcBatchBytes int64
+	// arcPragmas is added to the DSN of archive.db. Tests set it.
+	arcPragmas string
+	// archiveHook runs at each archive stage and syncHook gets PRAGMA synchronous in restore step 1.
+	// Both are nil outside tests.
+	archiveHook func(stage string) error
+	syncHook    func(level int)
+	// arcTick starts each later run of the StartArchive loop in place of the hourly ticker. Tests set it.
+	arcTick <-chan time.Time
+	// arcKick starts a run of the StartArchive loop now. It is nil when the loop does not run.
+	arcKick atomic.Pointer[chan struct{}]
 }
 
 type options struct {
@@ -64,35 +80,52 @@ func openWith(path string, fsys fs.FS, opts ...Option) (*Service, error) {
 	for _, opt := range opts {
 		opt(&o)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	f.Close()
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := ensureFile(path); err != nil {
 		return nil, err
 	}
 	db, err := sql.Open("sqlite", "file:"+path+pragmas)
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{db: db, now: o.now, writeHook: o.writeHook}
-	if err := s.migrate(context.Background(), fsys, path); err != nil {
+	s := &Service{db: db, now: o.now, writeHook: o.writeHook, path: path}
+	if err := migrate(context.Background(), db, s.now, fsys, "migrations/*.sql", path); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *Service) Close() error { return s.db.Close() }
+// Close closes the live file and the archive.
+func (s *Service) Close() error {
+	s.arc.mu.Lock()
+	defer s.arc.mu.Unlock()
+	var arcErr error
+	if s.arc.db != nil {
+		arcErr, s.arc.db = s.arc.db.Close(), nil
+	}
+	return errors.Join(s.db.Close(), arcErr)
+}
 
-// migrate applies each migration in fsys above PRAGMA user_version in its own transaction.
-// Before it changes a database that has a schema, it writes a backup next to path.
-func (s *Service) migrate(ctx context.Context, fsys fs.FS, path string) error {
-	files, err := fs.Glob(fsys, "migrations/*.sql")
+// ensureFile makes the directory (0700) and the file when they do not exist, and sets the file mode to 0600.
+func ensureFile(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	f.Close()
+	return os.Chmod(path, 0o600)
+}
+
+// errSchemaTooNew is in the error of migrate when user_version is above the latest file.
+var errSchemaTooNew = errors.New("upgrade kanban")
+
+// migrate applies each migration in fsys that matches glob and is above PRAGMA user_version,
+// each in its own transaction. Before it changes a database that has a schema, it writes a backup next to path.
+func migrate(ctx context.Context, db *sql.DB, now func() time.Time, fsys fs.FS, glob, path string) error {
+	files, err := fs.Glob(fsys, glob)
 	if err != nil {
 		return err
 	}
@@ -112,20 +145,20 @@ func (s *Service) migrate(ctx context.Context, fsys fs.FS, path string) error {
 	}
 	slices.SortFunc(files, func(a, b string) int { return numbers[a] - numbers[b] })
 
-	v, err := s.firstVersion(ctx)
+	v, err := firstVersion(ctx, db)
 	if err != nil {
 		return err
 	}
 	bak := ""
 	if v >= 1 && v < latest {
-		if bak, err = s.backup(ctx, path, v); err != nil {
+		if bak, err = backup(ctx, db, now, path, v); err != nil {
 			return fmt.Errorf("backup before migration: %w", err)
 		}
 	}
 
 	applied := false
 	for _, name := range files {
-		ran, err := s.migrateFile(ctx, fsys, name, numbers[name], latest)
+		ran, err := migrateFile(ctx, db, fsys, name, numbers[name], latest)
 		if err != nil {
 			if bak != "" {
 				err = fmt.Errorf("%w (the backup before migration is %s)", err, bak)
@@ -144,76 +177,99 @@ func (s *Service) migrate(ctx context.Context, fsys fs.FS, path string) error {
 // firstVersion reads user_version on the first connection. That connection switches a file
 // that is not in WAL mode, such as a new file or a restored backup, to WAL. The switch does not
 // wait for busy_timeout, so the read tries again while another process holds the lock.
-func (s *Service) firstVersion(ctx context.Context) (int, error) {
+func firstVersion(ctx context.Context, db *sql.DB) (int, error) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var v int
-		err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v)
-		var se interface{ Code() int }
-		if err == nil || !errors.As(err, &se) || se.Code()&0xff != sqliteBusy || time.Now().After(deadline) {
+		err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v)
+		if sqliteCode(err) != sqliteBusy || time.Now().After(deadline) {
 			return v, err
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 }
 
-// sqliteBusy is the primary result code SQLITE_BUSY.
-const sqliteBusy = 5
+// SQLite primary result codes.
+const (
+	sqliteBusy       = 5
+	sqliteLocked     = 6
+	sqliteCorrupt    = 11
+	sqliteConstraint = 19
+	sqliteNotADB     = 26
+)
+
+// sqliteCode returns the primary SQLite result code of err, or 0 when err has none.
+func sqliteCode(err error) int {
+	var se interface{ Code() int }
+	if errors.As(err, &se) {
+		return se.Code() & 0xff
+	}
+	return 0
+}
 
 // migrateFile applies one file if user_version is below n, and reports whether it did.
 // It uses one pinned connection with foreign keys off, so a file can rebuild a parent table
 // with no cascade. The file fails if it adds a foreign key violation.
-func (s *Service) migrateFile(ctx context.Context, fsys fs.FS, name string, n, latest int) (applied bool, err error) {
-	conn, err := s.db.Conn(ctx)
+func migrateFile(ctx context.Context, db *sql.DB, fsys fs.FS, name string, n, latest int) (applied bool, err error) {
+	// PRAGMA foreign_keys has no effect in a transaction, so pinned sets it before BEGIN.
+	err = pinned(ctx, db, "foreign_keys", 0, 1, func(conn *sql.Conn) error {
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		var v int
+		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+			return err
+		}
+		if v > latest {
+			return fmt.Errorf("database schema version %d is newer than this binary supports (%d), %w", v, latest, errSchemaTooNew)
+		}
+		if v >= n {
+			return nil
+		}
+		body, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return err
+		}
+		if err := applyMigration(ctx, tx, string(body), n); err != nil {
+			return fmt.Errorf("migration %s: %w", name, err)
+		}
+		applied = true
+		return tx.Commit()
+	})
+	return applied && err == nil, err
+}
+
+// pinned runs fn on one connection of db with PRAGMA pragma set to set, then sets it to reset.
+// In an open transaction some pragmas do nothing, so it reads the value back. When the value
+// is not reset, the pool discards the connection.
+func pinned(ctx context.Context, db *sql.DB, pragma string, set, reset int, fn func(*sql.Conn) error) (err error) {
+	conn, err := db.Conn(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer conn.Close()
-	// PRAGMA foreign_keys has no effect in a transaction, so set it before BEGIN.
-	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
-		return false, err
-	}
 	defer func() {
-		// In an open transaction the pragma does nothing, so read the value back.
 		bg := context.Background()
-		var fk int
-		_, onErr := conn.ExecContext(bg, "PRAGMA foreign_keys = ON")
-		if onErr == nil {
-			onErr = conn.QueryRowContext(bg, "PRAGMA foreign_keys").Scan(&fk)
+		var got int
+		_, resetErr := conn.ExecContext(bg, fmt.Sprintf("PRAGMA %s = %d", pragma, reset))
+		if resetErr == nil {
+			resetErr = conn.QueryRowContext(bg, "PRAGMA "+pragma).Scan(&got)
 		}
-		if onErr == nil && fk != 1 {
-			onErr = errors.New("foreign keys stay off on the migration connection")
+		if resetErr == nil && got != reset {
+			resetErr = fmt.Errorf("PRAGMA %s stays %d on a pinned connection", pragma, got)
 		}
-		if onErr != nil {
+		if resetErr != nil {
 			// ErrBadConn makes the pool discard the connection.
 			conn.Raw(func(any) error { return driver.ErrBadConn })
-			err = errors.Join(err, onErr)
+			err = errors.Join(err, resetErr)
 		}
 	}()
-
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA %s = %d", pragma, set)); err != nil {
+		return err
 	}
-	defer tx.Rollback()
-	var v int
-	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
-		return false, err
-	}
-	if v > latest {
-		return false, fmt.Errorf("database schema version %d is newer than this binary supports (%d), upgrade kanban", v, latest)
-	}
-	if v >= n {
-		return false, nil
-	}
-	body, err := fs.ReadFile(fsys, name)
-	if err != nil {
-		return false, err
-	}
-	if err := applyMigration(ctx, tx, string(body), n); err != nil {
-		return false, fmt.Errorf("migration %s: %w", name, err)
-	}
-	return true, tx.Commit()
+	return fn(conn)
 }
 
 // applyMigration runs body, checks that it adds no foreign key violation, and sets user_version to n.
@@ -260,20 +316,25 @@ func fkViolations(ctx context.Context, tx *sql.Tx) (map[fkKey]int, error) {
 
 // backup writes a copy of the database at version v to a new file next to path and returns its path.
 // The process id in the name keeps processes that start in the same second apart.
+func backup(ctx context.Context, db *sql.DB, now func() time.Time, path string, v int) (string, error) {
+	bak := fmt.Sprintf("%s.v%d-%s-%d.bak", path, v, now().UTC().Format("20060102T150405Z"), os.Getpid())
+	return bak, vacuumInto(ctx, db, bak)
+}
+
+// vacuumInto writes a copy of db to the new file dst with mode 0600.
 // VACUUM INTO also copies the commits that are only in the WAL file.
-func (s *Service) backup(ctx context.Context, path string, v int) (string, error) {
-	bak := fmt.Sprintf("%s.v%d-%s-%d.bak", path, v, s.now().UTC().Format("20060102T150405Z"), os.Getpid())
+func vacuumInto(ctx context.Context, db *sql.DB, dst string) error {
 	// O_EXCL keeps an existing file. VACUUM INTO accepts an empty file.
-	f, err := os.OpenFile(bak, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return "", err
+		return err
 	}
 	f.Close()
-	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", bak); err != nil {
-		os.Remove(bak)
-		return "", err
+	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", dst); err != nil {
+		os.Remove(dst)
+		return err
 	}
-	return bak, os.Chmod(bak, 0o600)
+	return os.Chmod(dst, 0o600)
 }
 
 // migrationNumber returns the NNNN prefix of a NNNN_name.sql file name.
@@ -290,6 +351,14 @@ func migrationNumber(name string) (int, error) {
 // inTx runs fn in one write transaction and commits when fn returns nil.
 // It returns an invalid error before the transaction when the actor of ctx is not valid.
 func (s *Service) inTx(ctx context.Context, fn func(tx *txn) error) error {
+	if err := s.checkWrite(ctx); err != nil {
+		return err
+	}
+	return s.runTx(ctx, nil, fn)
+}
+
+// checkWrite validates the actor of ctx and calls the write hook.
+func (s *Service) checkWrite(ctx context.Context) error {
 	a := ActorFrom(ctx)
 	if err := a.Validate(); err != nil {
 		return err
@@ -297,7 +366,7 @@ func (s *Service) inTx(ctx context.Context, fn func(tx *txn) error) error {
 	if s.writeHook != nil {
 		s.writeHook(a)
 	}
-	return s.runTx(ctx, nil, fn)
+	return nil
 }
 
 // readTx runs fn in one read transaction. It is a deferred BEGIN, so it does not take the write lock.
@@ -305,9 +374,19 @@ func (s *Service) readTx(ctx context.Context, fn func(tx *txn) error) error {
 	return s.runTx(ctx, &sql.TxOptions{ReadOnly: true}, fn)
 }
 
-// runTx runs fn in one transaction. When fn returns nil, it writes the events of fn and commits.
+// runTx runs fn in one transaction on s.db.
 func (s *Service) runTx(ctx context.Context, opts *sql.TxOptions, fn func(tx *txn) error) error {
-	sqlTx, err := s.db.BeginTx(ctx, opts)
+	return s.runTxOn(ctx, s.db, opts, fn)
+}
+
+// beginner is a *sql.DB or a *sql.Conn.
+type beginner interface {
+	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+}
+
+// runTxOn runs fn in one transaction of b. When fn returns nil, it writes the events of fn and commits.
+func (s *Service) runTxOn(ctx context.Context, b beginner, opts *sql.TxOptions, fn func(tx *txn) error) error {
+	sqlTx, err := b.BeginTx(ctx, opts)
 	if err != nil {
 		return err
 	}

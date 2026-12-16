@@ -42,9 +42,7 @@ func (s *Service) SaveProject(ctx context.Context, in ProjectInput) (Project, er
 			e.Description = desc
 		}
 		if in.ID == 0 {
-			d := payload{"name": e.Name, "color": e.Color}
-			cutText(d, "description", e.Description)
-			tx.emit(EventProjectCreated, onProject(e.ID), d)
+			emitProjectCreated(tx, e)
 		} else if changes := entityChanges(old, e); len(changes) > 0 {
 			tx.emit(EventProjectUpdated, onProject(e.ID), payload{"changes": changes})
 		}
@@ -52,6 +50,12 @@ func (s *Service) SaveProject(ctx context.Context, in ProjectInput) (Project, er
 		return nil
 	})
 	return p, err
+}
+
+func emitProjectCreated(tx *txn, e entity) {
+	d := payload{"name": e.Name, "color": e.Color}
+	cutText(d, "description", e.Description)
+	tx.emit(EventProjectCreated, onProject(e.ID), d)
 }
 
 // DeleteProject keeps the tasks and clears their project. It emits project.deleted,
