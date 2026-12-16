@@ -91,6 +91,40 @@ func TestDocRoundTrip(t *testing.T) {
 	}
 }
 
+// A doc holds its role by id and created_at. A doc with no role has no role field, as a doc from before roles.
+func TestDocRole(t *testing.T) {
+	js, err := json.Marshal(sampleDoc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(js, []byte(`"role"`)) {
+		t.Fatalf("doc with no role = %s, want no role field", js)
+	}
+
+	want := sampleDoc()
+	want.Role = &docRole{ID: 4, CreatedAt: "2026-07-01T00:00:00Z"}
+	doc, sum, err := encodeDoc(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(gunzip(t, doc), []byte(`"role":{"id":4,"created_at":"2026-07-01T00:00:00Z"}`)) {
+		t.Fatalf("doc JSON = %s, want the role id and created_at", gunzip(t, doc))
+	}
+	got, err := decodeDoc(doc, sum)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("decodeDoc = %+v, %v, want %+v", got, err, want)
+	}
+
+	old := []byte(`{"format":1,"task":{"id":1,"title":"t","description":"","status":"todo","assignee":"user","assignee_name":"",` +
+		`"position":0,"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","completed_at":null,"restored_at":null},` +
+		`"project":null,"labels":[],"links":[],"checklists":[],"comments":[],"attachments":[]}`)
+	h := sha256.Sum256(old)
+	got, err = decodeDoc(gzipBytes(t, old), h[:])
+	if err != nil || got.Role != nil || got.Task.Title != "t" {
+		t.Fatalf("decodeDoc of a doc from before roles = %+v, %v, want title t and no role", got, err)
+	}
+}
+
 // One changed byte fails the check, in the JSON or in the gzip stream.
 func TestDocChecksumMismatch(t *testing.T) {
 	doc, sum, err := encodeDoc(sampleDoc())

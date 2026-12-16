@@ -9,6 +9,7 @@ let state = {
   tasks: [],
   projects: [],
   labels: [],
+  roles: [],
   route: parseHash(location.hash),
   openTask: null,
   manage: false,
@@ -265,11 +266,11 @@ async function loadNotes() {
   }
 }
 
-// loadCatalog loads projects and labels, closes the project dialog of a deleted
+// loadCatalog loads projects, labels and roles, closes the project dialog of a deleted
 // project, and drops filters that point to deleted ones.
 async function loadCatalog() {
-  const [{ projects }, { labels }] = await Promise.all([api.projects(), api.labels()]);
-  setState({ projects, labels });
+  const [{ projects }, { labels }, { roles }] = await Promise.all([api.projects(), api.labels(), api.roles()]);
+  setState({ projects, labels, roles });
   if (state.projectPanel && !projects.some((p) => p.id === state.projectPanel)) closeProject();
   const r = state.route;
   const ids = (xs) => xs.map((x) => String(x.id));
@@ -422,7 +423,7 @@ export const addComment = (task, body, parentId) => act(async () => putTask(awai
 export const editComment = (c, body) => act(async () => putTask(await api.editComment(c.id, { body })));
 export const deleteComment = (c) => act(async () => putTask(await api.deleteComment(c.id)));
 
-// Projects and labels. kind is "project" or "label".
+// Projects, labels and roles. kind is "project", "label" or "role".
 
 export const saveEntity = (kind, id, body) => act(() => api[kind].save(id, body));
 export const deleteEntity = (kind, id) => act(() => api[kind].remove(id));

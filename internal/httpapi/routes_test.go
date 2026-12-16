@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/joedursun/kanban/internal/kanban"
@@ -145,7 +146,7 @@ func TestRoutes(t *testing.T) {
 		{"meta", "GET", "/api/meta", nil, 200, func(t *testing.T, r response) {
 			wantKeys(t, object(t, r.body), "version", "key_prefix", "statuses", "views", "palette", "limits")
 			wantKeys(t, object(t, r.body)["limits"].(map[string]any), "project_description", "note_title", "note_body", "pinned_notes", "attachment",
-				"bulk_ids", "archive_page")
+				"bulk_ids", "archive_page", "role_name", "role_instructions")
 			type limits struct {
 				ProjectDescription int `json:"project_description"`
 				NoteTitle          int `json:"note_title"`
@@ -154,6 +155,8 @@ func TestRoutes(t *testing.T) {
 				Attachment         int `json:"attachment"`
 				BulkIDs            int `json:"bulk_ids"`
 				ArchivePage        int `json:"archive_page"`
+				RoleName           int `json:"role_name"`
+				RoleInstructions   int `json:"role_instructions"`
 			}
 			meta := decodeStrict[struct {
 				Version   string              `json:"version"`
@@ -164,7 +167,7 @@ func TestRoutes(t *testing.T) {
 				Limits    limits              `json:"limits"`
 			}](t, r.body)
 			want := limits{kanban.ProjectDescriptionMax, kanban.NoteTitleMax, kanban.NoteBodyMax, kanban.PinnedNotesMax, kanban.AttachmentMax,
-				kanban.MaxBulkIDs, kanban.MaxArchivePage}
+				kanban.MaxBulkIDs, kanban.MaxArchivePage, kanban.RoleNameMax, kanban.RoleInstructionsMax}
 			if meta.Version != kanban.Version || meta.KeyPrefix != "K" ||
 				!slices.Equal(meta.Statuses, kanban.StatusList()) || !slices.Equal(meta.Views, kanban.Views) ||
 				!slices.Equal(meta.Palette, kanban.Palette) || meta.Limits != want {
@@ -468,6 +471,96 @@ func TestRoutes(t *testing.T) {
 	}
 	if _, err := f.svc.FindLabel(t.Context(), "server"); kanban.CodeOf(err) != kanban.CodeNotFound {
 		t.Fatalf("label still exists: %v", err)
+	}
+}
+
+// wantRoleOf checks the role of a task body. GET of one task has the instructions; other bodies have only the id and name.
+func wantRoleOf(t *testing.T, data []byte, want *kanban.RoleRef) {
+	t.Helper()
+	got := object(t, data)["role"]
+	if want == nil {
+		if got != nil {
+			t.Fatalf("role = %v, want null", got)
+		}
+		return
+	}
+	m, ok := got.(map[string]any)
+	if !ok {
+		t.Fatalf("role = %v, want an object", got)
+	}
+	if want.Instructions == "" {
+		wantKeys(t, m, "id", "name")
+	} else {
+		wantKeys(t, m, roleKeys...)
+	}
+	if r := wantTaskKeys(t, data, "checklists", "comments").Role; *r != *want {
+		t.Fatalf("role = %+v, want %+v", r, want)
+	}
+}
+
+func TestRoleRoutes(t *testing.T) {
+	e := newEnv(t)
+	task, err := e.svc.CreateTask(t.Context(), kanban.CreateTaskInput{Title: "First"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp := fmt.Sprintf("/api/tasks/%d", task.ID)
+
+	r := e.do("POST", "/api/roles", map[string]any{"name": " QA ", "instructions": "Test it."}).want(t, 201)
+	wantKeys(t, object(t, r.body), roleKeys...)
+	qa := decodeStrict[kanban.Role](t, r.body)
+	if qa.ID == 0 || qa.Name != "QA" || qa.Instructions != "Test it." {
+		t.Fatalf("role = %+v", qa)
+	}
+	wantError(t, e.do("POST", "/api/roles", map[string]any{"name": "qa"}), 409, kanban.CodeConflict)
+	wantInvalidField(t, e.do("POST", "/api/roles", map[string]any{"name": "x", "instructions": strings.Repeat("a", kanban.RoleInstructionsMax+1)}), "instructions")
+	wantInvalidField(t, e.do("POST", "/api/roles", map[string]any{"name": "none"}), "name")
+
+	r = e.do("PATCH", fmt.Sprintf("/api/roles/%d", qa.ID), map[string]any{"instructions": "Test the error states."}).want(t, 200)
+	qa = decodeStrict[kanban.Role](t, r.body)
+	if qa.Name != "QA" || qa.Instructions != "Test the error states." {
+		t.Fatalf("role = %+v, want the name kept and the instructions changed", qa)
+	}
+	wantError(t, e.do("PATCH", "/api/roles/999", map[string]any{"name": "x"}), 404, kanban.CodeNotFound)
+
+	r = e.do("GET", "/api/roles", nil).want(t, 200)
+	wantKeys(t, object(t, r.body), "roles")
+	for _, v := range object(t, r.body)["roles"].([]any) {
+		wantKeys(t, v.(map[string]any), roleKeys...)
+	}
+	if got := decodeStrict[struct {
+		Roles []kanban.Role `json:"roles"`
+	}](t, r.body).Roles; len(got) != 1 || got[0] != qa {
+		t.Fatalf("roles = %+v, want only %+v", got, qa)
+	}
+
+	full := &kanban.RoleRef{ID: qa.ID, Name: "QA", Instructions: qa.Instructions}
+	short := &kanban.RoleRef{ID: qa.ID, Name: "QA"}
+	r = e.do("POST", "/api/tasks", map[string]any{"title": "Second", "role": "qa"}).want(t, 201)
+	wantRoleOf(t, r.body, short)
+	second := wantTask(t, r.body, true).ID
+	wantRoleOf(t, e.do("GET", fmt.Sprintf("/api/tasks/%d", second), nil).want(t, 200).body, full)
+	wantRoleOf(t, e.do("PATCH", tp, map[string]any{"role": fmt.Sprint(qa.ID)}).want(t, 200).body, short)
+	lr := e.do("GET", "/api/tasks", nil).want(t, 200)
+	for _, v := range object(t, lr.body)["tasks"].([]any) {
+		wantKeys(t, v.(map[string]any)["role"].(map[string]any), "id", "name")
+	}
+	wantTaskList(t, lr.body)
+	wantRoleOf(t, e.do("PATCH", tp, map[string]any{"title": "Renamed"}).want(t, 200).body, short)
+	wantRoleOf(t, e.do("PATCH", tp, map[string]any{"role": ""}).want(t, 200).body, nil)
+	wantRoleOf(t, e.do("GET", tp, nil).want(t, 200).body, nil)
+
+	wantError(t, e.do("PATCH", tp, map[string]any{"role": "Ghost"}), 404, kanban.CodeNotFound)
+	wantError(t, e.do("POST", "/api/tasks", map[string]any{"title": "x", "role": "Ghost"}), 404, kanban.CodeNotFound)
+	if got := wantTaskList(t, e.do("GET", "/api/tasks", nil).want(t, 200).body); len(got) != 2 {
+		t.Fatalf("tasks = %+v, want 2", got)
+	}
+
+	e.do("DELETE", fmt.Sprintf("/api/roles/%d", qa.ID), nil).want(t, 204)
+	wantError(t, e.do("DELETE", fmt.Sprintf("/api/roles/%d", qa.ID), nil), 404, kanban.CodeNotFound)
+	wantRoleOf(t, e.do("GET", fmt.Sprintf("/api/tasks/%d", second), nil).want(t, 200).body, nil)
+	if got := object(t, e.do("GET", "/api/roles", nil).want(t, 200).body)["roles"].([]any); len(got) != 0 {
+		t.Fatalf("roles = %v, want none", got)
 	}
 }
 

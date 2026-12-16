@@ -19,8 +19,8 @@ var statusRank = func() string {
 }()
 
 const taskSelect = `SELECT t.id, t.title, t.description, t.status, t.assignee, t.assignee_name, t.position, t.created_at, t.updated_at,
-  t.completed_at, p.id, p.name, p.color
-FROM tasks t LEFT JOIN projects p ON p.id = t.project_id`
+  t.completed_at, p.id, p.name, p.color, r.id, r.name
+FROM tasks t LEFT JOIN projects p ON p.id = t.project_id LEFT JOIN roles r ON r.id = t.role_id`
 
 // taskOrder sorts by status, then position. Done sorts by completed_at, newest first.
 var taskOrder = " ORDER BY " + statusRank +
@@ -120,11 +120,14 @@ func (s *Service) filterSQL(ctx context.Context, tx *txn, f TaskFilter) (string,
 	return strings.Join(conds, " AND "), args, nil
 }
 
-// GetTask returns one task with its checklists, comments and, for a task with a project, the project block.
+// GetTask returns one task with its checklists, comments, role instructions and, for a task with a project, the project block.
 func (s *Service) GetTask(ctx context.Context, id int64) (Task, error) {
 	var task Task
 	err := s.readTx(ctx, func(tx *txn) (err error) {
-		if task, err = loadTask(ctx, tx, id); err != nil || task.Project == nil {
+		if task, err = loadTask(ctx, tx, id); err != nil {
+			return err
+		}
+		if err = loadRoleInstructions(ctx, tx, &task); err != nil || task.Project == nil {
 			return err
 		}
 		task.ProjectContext, err = loadProjectContext(ctx, tx, task.Project.ID)
@@ -157,6 +160,10 @@ func (s *Service) CreateTask(ctx context.Context, in CreateTaskInput) (Task, err
 		if err != nil {
 			return 0, err
 		}
+		role, err := lookupRole(ctx, tx, in.Role)
+		if err != nil {
+			return 0, err
+		}
 		now := s.stamp()
 		var completed any
 		pos := 0
@@ -165,8 +172,8 @@ func (s *Service) CreateTask(ctx context.Context, in CreateTaskInput) (Task, err
 		} else if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM tasks WHERE status = ?", st).Scan(&pos); err != nil {
 			return 0, err
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (title, description, status, assignee, assignee_name, position, project_id, created_at, updated_at, completed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, in.AssigneeName, pos, projectID, now, now, completed)
+		res, err := tx.ExecContext(ctx, `INSERT INTO tasks (title, description, status, assignee, assignee_name, position, project_id, role_id, created_at, updated_at, completed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, in.AssigneeName, pos, projectID, roleID(role), now, now, completed)
 		if err != nil {
 			return 0, err
 		}
@@ -185,7 +192,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, title, in.Description, st, assignee, in.
 				return 0, err
 			}
 		}
-		return id, emitCreated(ctx, tx, id, st, pos, assignee, in.AssigneeName, in.Description)
+		return id, emitCreated(ctx, tx, id, st, pos, assignee, in.AssigneeName, in.Description, role)
 	})
 }
 
@@ -232,6 +239,18 @@ func (s *Service) UpdateTask(ctx context.Context, id int64, in UpdateTaskInput) 
 				}
 				changes["project"] = change(eventProject(old.Project), eventProject(p))
 				ref.PrevProjectID = from
+			}
+		}
+		if in.Role != nil {
+			r, err := lookupRole(ctx, tx, *in.Role)
+			if err != nil {
+				return 0, err
+			}
+			if to := roleID(r); !sameID(roleID(old.Role), to) {
+				if err := set("role_id", to); err != nil {
+					return 0, err
+				}
+				changes["role"] = change(eventRole(old.Role), eventRole(r))
 			}
 		}
 		if len(changes) > 0 {
@@ -317,7 +336,7 @@ func deleteTaskRow(ctx context.Context, tx *txn, task Task) error {
 }
 
 // emitCreated emits task.created with a snapshot of the new task. It emits no child events.
-func emitCreated(ctx context.Context, tx *txn, id int64, st Status, pos int, assignee Author, name, description string) error {
+func emitCreated(ctx context.Context, tx *txn, id int64, st Status, pos int, assignee Author, name, description string, role *RoleRef) error {
 	labels, err := taskLabelNames(ctx, tx, id)
 	if err != nil {
 		return err
@@ -339,7 +358,7 @@ func emitCreated(ctx context.Context, tx *txn, id int64, st Status, pos int, ass
 		snap[i] = payload{"id": cl.ID, "title": cl.Title, "ordered": cl.Ordered}
 		cutList(snap[i], "items", items)
 	}
-	p := payload{"status": st, "position": pos, "assignee": assignee, "assignee_name": name}
+	p := payload{"status": st, "position": pos, "assignee": assignee, "assignee_name": name, "role": eventRole(role)}
 	cutText(p, "description", description)
 	cutList(p, "labels", labels)
 	cutList(p, "links", links)
@@ -422,10 +441,10 @@ func resolveProject(ctx context.Context, tx *txn, ref string) (any, error) {
 
 // lookupProject returns the project for a ref, or nil for a ref that means no project.
 func lookupProject(ctx context.Context, tx *txn, ref string) (*ProjectRef, error) {
-	if ref = strings.TrimSpace(ref); ref == "" || ref == "0" || strings.EqualFold(ref, noneRef) {
+	if isNoneRef(ref) {
 		return nil, nil
 	}
-	e, err := projectTable.find(ctx, tx, ref)
+	e, err := projectTable.find(ctx, tx, strings.TrimSpace(ref))
 	if err != nil {
 		return nil, err
 	}
@@ -469,10 +488,10 @@ func queryTasks(ctx context.Context, tx *txn, suffix string, args ...any) ([]Tas
 	for rows.Next() {
 		var t Task
 		var created, updated string
-		var completed, pName, pColor sql.NullString
-		var pID sql.NullInt64
+		var completed, pName, pColor, rName sql.NullString
+		var pID, rID sql.NullInt64
 		if err := rows.Scan(&t.ID, &t.Title, &t.Description, &t.Status, &t.Assignee, &t.AssigneeName, &t.Position, &created, &updated,
-			&completed, &pID, &pName, &pColor); err != nil {
+			&completed, &pID, &pName, &pColor, &rID, &rName); err != nil {
 			return nil, err
 		}
 		t.Key = TaskKey(t.ID)
@@ -491,6 +510,9 @@ func queryTasks(ctx context.Context, tx *txn, suffix string, args ...any) ([]Tas
 		}
 		if pID.Valid {
 			t.Project = &ProjectRef{ID: pID.Int64, Name: pName.String, Color: pColor.String}
+		}
+		if rID.Valid {
+			t.Role = &RoleRef{ID: rID.Int64, Name: rName.String}
 		}
 		t.Labels, t.Links = []Label{}, []Link{}
 		index[t.ID] = len(tasks)

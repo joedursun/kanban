@@ -44,10 +44,21 @@ function Labels({ task }) {
 
 export const Field = ({ name, children }) => html`<div class="field"><div class="field-name">${name}</div><div class="field-value">${children}</div></div>`;
 
+// RefSelect picks one of items, or none. It keeps an option for the current value when items does not have it,
+// because the items and the task load separately and a select with no matching option shows nothing.
+function RefSelect({ name, value, items, onPick }) {
+  const all = !value || items.some((x) => x.id === value.id) ? items : [...items, value];
+  return html`<select aria-label=${name} value=${value ? String(value.id) : ''} onChange=${(e) => onPick(e.currentTarget.value)}>
+    <option value="">No ${name.toLowerCase()}</option>
+    ${all.map((x) => html`<option key=${x.id} value=${String(x.id)}>${x.name}</option>`)}
+  </select>`;
+}
+
 export function TaskPanel() {
   const task = useStore((s) => s.openTask);
   const meta = useStore((s) => s.meta);
   const projects = useStore((s) => s.projects);
+  const roles = useStore((s) => s.roles);
 
   const ref = useRef();
   const last = useRef();
@@ -84,11 +95,11 @@ export function TaskPanel() {
         </select>
         ${task.assignee_name && html`<span class="muted" title="Worker agent">${task.assignee_name}</span>`}
       <//>
+      <${Field} name="Role">
+        <${RefSelect} name="Role" value=${task.role} items=${roles} onPick=${(role) => updateTask(task, { role })} />
+      <//>
       <${Field} name="Project">
-        <select value=${task.project ? String(task.project.id) : ''} onChange=${(e) => updateTask(task, { project: e.currentTarget.value })}>
-          <option value="">No project</option>
-          ${projects.map((p) => html`<option key=${p.id} value=${String(p.id)}>${p.name}</option>`)}
-        </select>
+        <${RefSelect} name="Project" value=${task.project} items=${projects} onPick=${(project) => updateTask(task, { project })} />
         ${task.project &&
         html`<button class="pill" title="Project description and notes" onClick=${() => openProject(task.project.id)}>Notes</button>`}
       <//>

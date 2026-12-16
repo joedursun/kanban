@@ -44,8 +44,9 @@ func eventHeadSeq(t *testing.T, c *cliEnv) int64 {
 func TestRmEvents(t *testing.T) {
 	c := newCLI(t)
 	c.ok("project", "add", "Spike")
-	c.ok("task", "add", "a", "-p", "Spike", "-l", "bug")
-	c.ok("task", "add", "b", "-p", "Spike", "-l", "bug")
+	c.ok("role", "add", "QA")
+	c.ok("task", "add", "a", "-p", "Spike", "-l", "bug", "--role", "QA")
+	c.ok("task", "add", "b", "-p", "Spike", "-l", "bug", "--role", "QA")
 
 	for _, tt := range []struct {
 		args []string
@@ -53,6 +54,7 @@ func TestRmEvents(t *testing.T) {
 	}{
 		{[]string{"project", "rm", "Spike"}, []kanban.EventName{kanban.EventProjectDeleted, kanban.EventTaskUpdated, kanban.EventTaskUpdated}},
 		{[]string{"label", "rm", "bug"}, []kanban.EventName{kanban.EventLabelDeleted, kanban.EventTaskLabelsChanged, kanban.EventTaskLabelsChanged}},
+		{[]string{"role", "rm", "QA"}, []kanban.EventName{kanban.EventRoleDeleted, kanban.EventTaskUpdated, kanban.EventTaskUpdated}},
 	} {
 		head := eventHeadSeq(t, c)
 		c.ok(tt.args...)

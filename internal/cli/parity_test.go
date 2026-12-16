@@ -28,6 +28,8 @@ const (
 	parityProject     = "Kanban"
 	parityAssignee    = "agent"
 	parityWorker      = "worker-k31"
+	parityRole        = "QA"
+	parityRoleSteps   = "Test the error states."
 )
 
 var (
@@ -150,22 +152,29 @@ func viaREST(t *testing.T) []byte {
 	t.Helper()
 	post := restServer(t)
 	post("/api/projects", map[string]any{"name": parityProject}, 201)
+	post("/api/roles", map[string]any{"name": parityRole, "instructions": parityRoleSteps}, 201)
 	return post("/api/tasks", map[string]any{
 		"title": parityTitle, "description": parityDescription, "status": parityStatus,
 		"project": parityProject, "labels": parityLabels, "links": parityLinks, "assignee": parityAssignee,
-		"assignee_name": parityWorker,
+		"assignee_name": parityWorker, "role": parityRole,
 	}, 201)
 }
 
 // viaMCP creates the task over MCP and returns the create_task result and the get_task result.
+// MCP cannot create a role, so the service creates it.
 func viaMCP(t *testing.T) (created, full []byte) {
 	t.Helper()
-	call := mcpSession(t)
+	svc := openService(t)
+	steps := parityRoleSteps
+	if _, err := svc.SaveRole(t.Context(), kanban.RoleInput{Name: parityRole, Instructions: &steps}); err != nil {
+		t.Fatalf("SaveRole: %v", err)
+	}
+	call := mcpCaller(t, mcpConnect(t, svc))
 	call("save_project", map[string]any{"name": parityProject})
 	created = call("create_task", map[string]any{
 		"title": parityTitle, "description": parityDescription, "status": parityStatus,
 		"project": parityProject, "labels": parityLabels, "links": parityLinks, "assignee": parityAssignee,
-		"assignee_name": parityWorker,
+		"assignee_name": parityWorker, "role": parityRole,
 	})
 	return created, call("get_task", map[string]any{"task": "K-1"})
 }
@@ -174,8 +183,9 @@ func viaCLI(t *testing.T) []byte {
 	t.Helper()
 	c := newCLI(t)
 	c.ok("project", "add", parityProject)
+	c.ok("role", "add", parityRole, "-i", parityRoleSteps)
 	args := []string{"task", "add", parityTitle, "-d", parityDescription, "-s", parityStatus, "-p", parityProject, "-a", parityAssignee,
-		"--assignee-name", parityWorker}
+		"--assignee-name", parityWorker, "--role", parityRole}
 	for _, l := range parityLabels {
 		args = append(args, "-l", l)
 	}
@@ -259,9 +269,18 @@ func TestParity(t *testing.T) {
 	if rest["assignee"] != parityAssignee || rest["assignee_name"] != parityWorker {
 		t.Fatalf("REST task assignee, assignee_name = %v, %v, want %s, %s", rest["assignee"], rest["assignee_name"], parityAssignee, parityWorker)
 	}
+	if role, _ := rest["role"].(map[string]any); len(role) != 2 || role["name"] != parityRole {
+		t.Fatalf("REST task role = %v, want the id and name of %s", rest["role"], parityRole)
+	}
 	created, full := viaMCP(t)
 	mcpFull := withoutTimes(t, "MCP get_task", full)
 	delete(mcpFull, "project_context")
+	// get_task alone has the role instructions.
+	if role, _ := mcpFull["role"].(map[string]any); role == nil || role["instructions"] != parityRoleSteps {
+		t.Fatalf("MCP get_task role = %v, want the instructions %q", mcpFull["role"], parityRoleSteps)
+	} else {
+		delete(role, "instructions")
+	}
 	wantSame(t, "MCP get_task", mcpFull, rest)
 	wantSame(t, "CLI", withoutTimes(t, "CLI", viaCLI(t)), rest)
 	wantSame(t, "MCP create_task", decodeMap(t, "MCP create_task", created), briefOf(rest))
@@ -364,6 +383,18 @@ var eventCases = []eventCase{
 		cli: []string{"task", "move", "K-1", "in_review"},
 	},
 	{
+		name: "set role", want: []kanban.EventName{kanban.EventTaskUpdated},
+		method: "PATCH", path: "/api/tasks/1", body: map[string]any{"role": "Reviewer"},
+		tool: "update_task", args: map[string]any{"task": "K-1", "role": "Reviewer"},
+		cli: []string{"task", "role", "K-1", "Reviewer"},
+	},
+	{
+		name: "clear role", want: []kanban.EventName{kanban.EventTaskUpdated},
+		method: "PATCH", path: "/api/tasks/1", body: map[string]any{"role": ""},
+		tool: "update_task", args: map[string]any{"task": "K-1", "role": ""},
+		cli: []string{"task", "role", "K-1", "none"},
+	},
+	{
 		name: "change labels", want: []kanban.EventName{kanban.EventTaskLabelsChanged},
 		method: "PATCH", path: "/api/tasks/1", body: map[string]any{"labels": []string{"api"}},
 		tool: "update_task", args: map[string]any{"task": "K-1", "labels": []string{"api"}},
@@ -420,7 +451,7 @@ func eventDoors(t *testing.T, c eventCase) []eventDoor {
 	return doors
 }
 
-// seedEventBoard adds two projects, two labels, and task K-1 with a checklist and a comment by actor.
+// seedEventBoard adds two projects, two labels, two roles, and task K-1 with the role QA, a checklist and a comment by actor.
 // The labels exist before each change, so no change creates a label.
 func seedEventBoard(t *testing.T, svc *kanban.Service, actor kanban.Actor) {
 	t.Helper()
@@ -435,8 +466,13 @@ func seedEventBoard(t *testing.T, svc *kanban.Service, actor kanban.Actor) {
 			t.Fatalf("SaveLabel %s: %v", l, err)
 		}
 	}
+	for _, r := range []string{"QA", "Reviewer"} {
+		if _, err := svc.SaveRole(ctx, kanban.RoleInput{Name: r}); err != nil {
+			t.Fatalf("SaveRole %s: %v", r, err)
+		}
+	}
 	task, err := svc.CreateTask(ctx, kanban.CreateTaskInput{Title: "Port the parser", Description: "old",
-		Status: kanban.InProgress, Assignee: kanban.AuthorAgent, Project: "Kanban", Labels: []string{"backend"},
+		Status: kanban.InProgress, Assignee: kanban.AuthorAgent, Project: "Kanban", Labels: []string{"backend"}, Role: "QA",
 		Checklists: []kanban.ChecklistInput{{Title: "Steps", Items: []kanban.ItemInput{{Text: "Write"}, {Text: "Ship"}}}}})
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)

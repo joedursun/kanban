@@ -14,8 +14,8 @@ import (
 )
 
 func (a *app) taskCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "task", Short: "Add, list, show, move, assign, and remove tasks"}
-	cmd.AddCommand(a.taskAddCmd(), a.taskListCmd(), a.taskShowCmd(), a.taskMoveCmd(), a.taskAssignCmd(), a.taskRmCmd())
+	cmd := &cobra.Command{Use: "task", Short: "Add, list, show, move, assign, and remove tasks, and set their role"}
+	cmd.AddCommand(a.taskAddCmd(), a.taskListCmd(), a.taskShowCmd(), a.taskMoveCmd(), a.taskAssignCmd(), a.taskRoleCmd(), a.taskRmCmd())
 	return cmd
 }
 
@@ -27,6 +27,9 @@ func (a *app) printTask(t kanban.Task) error {
 // printTaskBody prints the text of one task.
 func printTaskBody(w io.Writer, t kanban.Task) {
 	fmt.Fprintf(w, "%s  %s\nstatus: %s\nassignee: %s\n", t.Key, t.Title, t.Status, assigneeText(t))
+	if t.Role != nil {
+		fmt.Fprintf(w, "role: %s\n", t.Role.Name)
+	}
 	if t.Project != nil {
 		fmt.Fprintf(w, "project: %s\n", t.Project.Name)
 	}
@@ -71,6 +74,10 @@ func printTaskBody(w io.Writer, t kanban.Task) {
 	}
 	if pc := t.ProjectContext; pc != nil {
 		printProjectContext(w, t.Project.Name, pc)
+	}
+	if r := t.Role; r != nil && r.Instructions != "" {
+		fmt.Fprintf(w, "\nRole %s\n", r.Name)
+		printLines(w, r.Instructions, "  ")
 	}
 }
 
@@ -133,6 +140,7 @@ func (a *app) taskAddCmd() *cobra.Command {
 	f.StringVarP(&in.Project, "project", "p", "", "project name or id")
 	f.StringVarP((*string)(&in.Assignee), "assignee", "a", "", "user (default) or agent")
 	f.StringVar(&in.AssigneeName, "assignee-name", "", "worker agent name; needs -a agent")
+	f.StringVar(&in.Role, "role", "", "existing role name or id")
 	f.StringArrayVarP(&in.Labels, "label", "l", nil, "label name; repeat for more")
 	f.StringArrayVar(&in.Links, "link", nil, "pull request URL, ticket URL, ticket ID, or URL; repeat for more")
 	f.StringVarP(&in.Description, "description", "d", "", "description")
@@ -235,6 +243,17 @@ func (a *app) taskAssignCmd() *cobra.Command {
 		})
 	cmd.Flags().StringVar(&name, "assignee-name", "", `worker agent name, needs agent; "" clears the name`)
 	return cmd
+}
+
+func (a *app) taskRoleCmd() *cobra.Command {
+	return a.taskRefCmd("role <task> <role>", `Set the role of a task; none or "" removes it`, 2,
+		func(ctx context.Context, svc *kanban.Service, id int64, args []string) error {
+			t, err := svc.UpdateTask(ctx, id, kanban.UpdateTaskInput{Role: &args[1]})
+			if err != nil {
+				return err
+			}
+			return a.printTask(t)
+		})
 }
 
 func (a *app) taskRmCmd() *cobra.Command {

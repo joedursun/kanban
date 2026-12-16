@@ -37,6 +37,7 @@ func brief(t kanban.Task) TaskBrief {
 type TaskSummary struct {
 	TaskBrief
 	Project     string        `json:"project,omitempty"` // project name
+	Role        string        `json:"role,omitempty"`    // role name
 	Labels      []string      `json:"labels"`            // label names, never nil
 	Links       []kanban.Link `json:"links"`
 	CompletedAt *time.Time    `json:"completed_at"`
@@ -51,6 +52,9 @@ func summarize(t kanban.Task) TaskSummary {
 	}
 	if t.Project != nil {
 		s.Project = t.Project.Name
+	}
+	if t.Role != nil {
+		s.Role = t.Role.Name
 	}
 	for i, l := range t.Labels {
 		s.Labels[i] = l.Name
@@ -167,6 +171,7 @@ func commentResult(t kanban.Task, id int64) CommentResult {
 type Catalog struct {
 	Projects []kanban.Project    `json:"projects"`
 	Labels   []kanban.Label      `json:"labels"`
+	Roles    []kanban.RoleRef    `json:"roles"` // never nil; no instructions
 	Statuses []kanban.StatusInfo `json:"statuses"`
 }
 
@@ -244,6 +249,7 @@ type createTaskIn struct {
 	Assignee     kanban.Author    `json:"assignee,omitempty" jsonschema:"user (default) or agent"`
 	AssigneeName string           `json:"assignee_name,omitempty" jsonschema:"worker name; needs assignee agent"`
 	Project      string           `json:"project,omitempty" jsonschema:"existing project name or id"`
+	Role         string           `json:"role,omitempty" jsonschema:"existing role name or id"`
 	Labels       []string         `json:"labels,omitempty" jsonschema:"label names; a new name creates the label"`
 	Links        []string         `json:"links,omitempty" jsonschema:"pull request URLs, Linear ticket URLs, ticket IDs such as PRO-1256, or other URLs"`
 	Checklists   []newChecklistIn `json:"checklists,omitempty"`
@@ -255,6 +261,7 @@ type updateTaskIn struct {
 	Title        *string        `json:"title,omitempty"`
 	Description  *string        `json:"description,omitempty"`
 	Project      *string        `json:"project,omitempty" jsonschema:"project name or id; an empty string, 0, or none removes the project"`
+	Role         *string        `json:"role,omitempty" jsonschema:"existing role name or id; an empty string, 0, or none removes the role"`
 	Assignee     *kanban.Author `json:"assignee,omitempty" jsonschema:"user or agent"`
 	AssigneeName *string        `json:"assignee_name,omitempty" jsonschema:"worker name; needs assignee agent; an empty string clears the name"`
 	Labels       *[]string      `json:"labels,omitempty" jsonschema:"the full list of label names"`
@@ -404,7 +411,7 @@ func optionalRef(ref string) (*int64, error) {
 
 func addTools(ts *toolSet, svc *kanban.Service) {
 	addTool(ts, "list_tasks", true,
-		"List tasks on the board as summaries. A summary has `id`, `key`, `title`, `status`, `assignee`, `assignee_name`, `position`, the project name in `project` if the task has a project, the label names in `labels`, `links`, `checklist_progress`, `comment_count`, and `completed_at`. `view` is `active` (default: todo, in_progress, blocked, in_review, and done), `backlog`, or `all`. `assignee` is `user` or `agent`, and `assignee: agent` lists all agent tasks in board order, with and without a worker name. An empty `assignee_name` does not filter. `assignee_name` `none` lists the agent tasks with no name, and a worker name lists the tasks of that worker. `query` matches title, description, and link labels, and a task key such as K-12 also matches that one task. So a Linear ticket ID such as PRO-1256 finds every task linked to that ticket. A summary has no description, so call get_task to read the description, checklists, and comments.",
+		"List tasks on the board as summaries. A summary has `id`, `key`, `title`, `status`, `assignee`, `assignee_name`, `position`, the project name in `project` if the task has a project, the role name in `role` if the task has a role, the label names in `labels`, `links`, `checklist_progress`, `comment_count`, and `completed_at`. `view` is `active` (default: todo, in_progress, blocked, in_review, and done), `backlog`, or `all`. `assignee` is `user` or `agent`, and `assignee: agent` lists all agent tasks in board order, with and without a worker name. An empty `assignee_name` does not filter. `assignee_name` `none` lists the agent tasks with no name, and a worker name lists the tasks of that worker. `query` matches title, description, and link labels, and a task key such as K-12 also matches that one task. So a Linear ticket ID such as PRO-1256 finds every task linked to that ticket. A summary has no description, so call get_task to read the description, checklists, and comments.",
 		func(ctx context.Context, in listTasksIn) (TaskList, error) {
 			f := kanban.TaskFilter{View: in.View, Project: in.Project, Labels: in.Labels, Assignee: in.Assignee, AssigneeName: in.AssigneeName, Query: in.Query}
 			for _, st := range in.Status {
@@ -422,7 +429,7 @@ func addTools(ts *toolSet, svc *kanban.Service) {
 		})
 
 	addTool(ts, "get_task", true,
-		"Read one task with its description, links, all checklists, and comments. `comments` is a list of threads, oldest first. Each thread has `replies`, and each comment has `author` (`user` or `agent`). Each checklist has `ordered` and `next_item_id`. Each item has `id`, `done`, and `blocked`. Call this before you edit a task or its checklists. For a task with a project, `project_context` has the project `description`, `pinned_notes` in full, and `other_notes` with the `id` and `title` of each other note. A note title states a fact. Call list_project_notes with `ids` to read the other notes that apply to your work. A `[name](/api/attachments/N)` reference in the text is a file that the user attached.",
+		"Read one task with its description, links, all checklists, and comments. `comments` is a list of threads, oldest first. Each thread has `replies`, and each comment has `author` (`user` or `agent`). Each checklist has `ordered` and `next_item_id`. Each item has `id`, `done`, and `blocked`. Call this before you edit a task or its checklists. For a task with a project, `project_context` has the project `description`, `pinned_notes` in full, and `other_notes` with the `id` and `title` of each other note. A note title states a fact. Call list_project_notes with `ids` to read the other notes that apply to your work. `role` is null, or has the `id`, `name` and `instructions` of the role of the task. A role with no text has no `instructions`. Follow the role when you do the task. The task description and the comments of the user override it. A `[name](/api/attachments/N)` reference in the text is a file that the user attached.",
 		func(ctx context.Context, in taskRefIn) (kanban.Task, error) {
 			return taskRef(in.Task, func(id int64) (kanban.Task, error) { return svc.GetTask(ctx, id) })
 		})
@@ -438,7 +445,7 @@ func addTools(ts *toolSet, svc *kanban.Service) {
 		})
 
 	addTool(ts, "get_archived_task", true,
-		"Read one archived task with its description, links, checklists, comments and attachments, as get_task shows a live task, plus `archived_at` and `on_board`. It is read only. Only the user can restore an archived task to the board.",
+		"Read one archived task with its description, links, checklists, comments and attachments, as get_task shows a live task, plus `archived_at` and `on_board`. `role` has the current `id` and `name` of the role with no instructions, or is null when the role was deleted. It is read only. Only the user can restore an archived task to the board.",
 		func(ctx context.Context, in taskRefIn) (kanban.ArchivedTask, error) {
 			id, err := kanban.ParseTaskRef(in.Task)
 			if err != nil {
@@ -448,11 +455,11 @@ func addTools(ts *toolSet, svc *kanban.Service) {
 		})
 
 	addTool(ts, "create_task", false,
-		"Create a task at the bottom of a column. `status` defaults to `todo`. "+validStatuses+" `assignee` is `user` (default) or `agent`. `assignee_name` is the name of one worker agent and needs `assignee: agent`. `project` is an existing project name or id. `labels` are names, and a new name creates the label. `links` are pull request URLs, Linear ticket URLs, bare ticket IDs like PRO-1256, or other URLs. You can include checklists in the same call. Set `ordered` to true when the items must be done in sequence. To break a ticket into tasks, call this once per task and put the ticket ID in `links` of each. "+
+		"Create a task at the bottom of a column. `status` defaults to `todo`. "+validStatuses+" `assignee` is `user` (default) or `agent`. `assignee_name` is the name of one worker agent and needs `assignee: agent`. `project` is an existing project name or id. `role` is the name or id of an existing role. An unknown role name fails, because only the user can create a role. `labels` are names, and a new name creates the label. `links` are pull request URLs, Linear ticket URLs, bare ticket IDs like PRO-1256, or other URLs. You can include checklists in the same call. Set `ordered` to true when the items must be done in sequence. To break a ticket into tasks, call this once per task and put the ticket ID in `links` of each. "+
 			resultFields+", and `checklists` with the `id`, `title` and `item_ids` of each new checklist, with the items in the order you gave.",
 		func(ctx context.Context, in createTaskIn) (CreateResult, error) {
 			ct := kanban.CreateTaskInput{Title: in.Title, Description: in.Description, Status: kanban.Status(in.Status),
-				Assignee: in.Assignee, AssigneeName: in.AssigneeName, Project: in.Project, Labels: in.Labels, Links: in.Links}
+				Assignee: in.Assignee, AssigneeName: in.AssigneeName, Project: in.Project, Role: in.Role, Labels: in.Labels, Links: in.Links}
 			for _, cl := range in.Checklists {
 				items := make([]kanban.ItemInput, len(cl.Items))
 				for i, text := range cl.Items {
@@ -474,12 +481,12 @@ func addTools(ts *toolSet, svc *kanban.Service) {
 		})
 
 	addTool(ts, "update_task", false,
-		"Change fields of a task. Fields you omit do not change. `labels` and `links` replace the full list, so include the entries you want to keep. An empty `project` string removes the task from its project. `assignee` is `user` or `agent`. `assignee_name` is the name of one worker agent and needs `assignee: agent`. An empty `assignee_name` clears the name, and `assignee: user` also clears it. This tool does not change status. Use move_task for that. "+
+		"Change fields of a task. Fields you omit do not change. `labels` and `links` replace the full list, so include the entries you want to keep. An empty `project` string removes the task from its project. `assignee` is `user` or `agent`. `assignee_name` is the name of one worker agent and needs `assignee: agent`. An empty `assignee_name` clears the name, and `assignee: user` also clears it. `role` is the name or id of an existing role. An empty `role`, `0`, or `none` removes the role. A move does not change the role. This tool does not change status. Use move_task for that. "+
 			resultFields+". Call get_task to read the full task.",
 		func(ctx context.Context, in updateTaskIn) (TaskBrief, error) {
 			t, err := taskRef(in.Task, func(id int64) (kanban.Task, error) {
 				return svc.UpdateTask(ctx, id, kanban.UpdateTaskInput{Title: in.Title, Description: in.Description,
-					Project: in.Project, Assignee: in.Assignee, AssigneeName: in.AssigneeName, Labels: in.Labels, Links: in.Links})
+					Project: in.Project, Role: in.Role, Assignee: in.Assignee, AssigneeName: in.AssigneeName, Labels: in.Labels, Links: in.Links})
 			})
 			return mapTask(t, err, brief)
 		})
@@ -585,14 +592,22 @@ func addTools(ts *toolSet, svc *kanban.Service) {
 		})
 
 	addTool(ts, "list_projects_and_labels", true,
-		"List all projects with their descriptions and open task counts, all labels, and the valid statuses. Call this to find the exact project and label names before you create or filter tasks.",
+		"List all projects with their descriptions and open task counts, all labels, the `id` and `name` of each role, and the valid statuses. Call this to find the exact project, label and role names before you create or filter tasks.",
 		func(ctx context.Context, _ struct{}) (Catalog, error) {
 			projects, err := svc.ListProjects(ctx)
 			if err != nil {
 				return Catalog{}, err
 			}
 			labels, err := svc.ListLabels(ctx)
-			return Catalog{Projects: projects, Labels: labels, Statuses: kanban.StatusList()}, err
+			if err != nil {
+				return Catalog{}, err
+			}
+			roles, err := svc.ListRoles(ctx)
+			refs := make([]kanban.RoleRef, len(roles))
+			for i, r := range roles {
+				refs[i] = kanban.RoleRef{ID: r.ID, Name: r.Name}
+			}
+			return Catalog{Projects: projects, Labels: labels, Roles: refs, Statuses: kanban.StatusList()}, err
 		})
 
 	addTool(ts, "save_project", false,

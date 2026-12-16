@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -1059,4 +1060,117 @@ func TestArchiveOpensBeforeLiveLock(t *testing.T) {
 			t.Fatalf("%s: archive open at each live write = %v, want all true", name, open)
 		}
 	}
+}
+
+// An archived task holds its role by id and created_at. Read and restore look up the live role.
+// Restore never creates a role.
+func TestArchivedRole(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(t *testing.T, e arcEnv, r kanban.Role) // runs after the archive
+		want   func(r kanban.Role) *kanban.Role            // the live role that the task gets; nil for none
+		roles  int                                         // live roles after the restore
+	}{
+		{"kept", func(*testing.T, arcEnv, kanban.Role) {}, func(r kanban.Role) *kanban.Role { return &r }, 1},
+		{"renamed", func(t *testing.T, e arcEnv, r kanban.Role) {
+			if _, err := e.s.SaveRole(t.Context(), kanban.RoleInput{ID: r.ID, Name: "Tester", Instructions: ptr("new")}); err != nil {
+				t.Fatal(err)
+			}
+		}, func(r kanban.Role) *kanban.Role { return &kanban.Role{ID: r.ID, Name: "Tester", Instructions: "new"} }, 1},
+		{"deleted", func(t *testing.T, e arcEnv, r kanban.Role) {
+			if err := e.s.DeleteRole(t.Context(), r.ID); err != nil {
+				t.Fatal(err)
+			}
+		}, func(kanban.Role) *kanban.Role { return nil }, 0},
+		{"same name made again", func(t *testing.T, e arcEnv, r kanban.Role) {
+			if err := e.s.DeleteRole(t.Context(), r.ID); err != nil {
+				t.Fatal(err)
+			}
+			mustRole(t, e.s, "QA", "Test it.")
+		}, func(kanban.Role) *kanban.Role { return nil }, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newArcEnv(t)
+			r := mustRole(t, e.s, "QA", "Test it.")
+			task := mustCreate(t, e.s, kanban.CreateTaskInput{Title: "t", Role: "QA"})
+			mustArchive(t, e.s, task.ID)
+			e.clk.Advance(time.Hour)
+			tt.change(t, e, r)
+			wantArchivedRestoredRole(t, e, task.ID, tt.want(r))
+			if n := len(mustRoles(t, e.s)); n != tt.roles {
+				t.Fatalf("ListRoles has %d roles, want %d", n, tt.roles)
+			}
+		})
+	}
+}
+
+// A live role that got the id of an archived role, as after a backup copied over the live file, does not attach.
+func TestReusedRoleIDDoesNotAttach(t *testing.T) {
+	e := newArcEnv(t)
+	r := mustRole(t, e.s, "QA", "Test it.")
+	task := mustCreate(t, e.s, kanban.CreateTaskInput{Title: "t", Role: "QA"})
+	mustArchive(t, e.s, task.ID)
+	if err := e.s.DeleteRole(t.Context(), r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kanban.DB(e.s).ExecContext(t.Context(), "UPDATE sqlite_sequence SET seq = ? WHERE name = 'roles'", r.ID-1); err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Advance(time.Hour)
+	other := mustRole(t, e.s, "Other", "Do other work.")
+	if other.ID != r.ID {
+		t.Fatalf("precondition: Other has id %d, want the reused id %d", other.ID, r.ID)
+	}
+	wantArchivedRestoredRole(t, e, task.ID, nil)
+	if roles := mustRoles(t, e.s); len(roles) != 1 || roles[0] != other {
+		t.Fatalf("ListRoles = %+v, want only Other", roles)
+	}
+}
+
+// A task with no role archives to a doc with no role field, and reads and restores with no role.
+func TestDocWithoutRoleField(t *testing.T) {
+	e := newArcEnv(t)
+	mustRole(t, e.s, "QA", "")
+	task := mustCreate(t, e.s, kanban.CreateTaskInput{Title: "t"})
+	mustArchive(t, e.s, task.ID)
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(wantArchived(t, e.path, task.ID, "t").JSON), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc["role"]; ok {
+		t.Fatalf("archive doc has a role field: %v", doc["role"])
+	}
+	wantArchivedRestoredRole(t, e, task.ID, nil)
+}
+
+// wantArchivedRestoredRole checks the role of an archived task, then restores it and checks the live role.
+// GetArchivedTask shows the id and the name only. Restore gives no role event.
+func wantArchivedRestoredRole(t *testing.T, e arcEnv, id int64, want *kanban.Role) {
+	t.Helper()
+	at, err := e.s.GetArchivedTask(t.Context(), id)
+	if err != nil {
+		t.Fatalf("GetArchivedTask: %v", err)
+	}
+	b, err := json.Marshal(at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := eventHead(t, e.s)
+	mustRestore(t, e.s, id)
+	wantEventNames(t, eventsAfter(t, e.s, start), kanban.EventTaskRestored)
+	got := mustGet(t, e.s, id)
+	if want == nil {
+		wantRole(t, "archived", at.Role, nil)
+		if !strings.Contains(string(b), `"role":null`) {
+			t.Fatalf("archived task JSON = %s, want role null", b)
+		}
+		wantRole(t, "restored", got.Role, nil)
+		return
+	}
+	wantRole(t, "archived", at.Role, listRef(*want))
+	if w := fmt.Sprintf(`"role":{"id":%d,"name":%q}`, want.ID, want.Name); !strings.Contains(string(b), w) {
+		t.Fatalf("archived task JSON = %s, want %s", b, w)
+	}
+	wantRole(t, "restored", got.Role, fullRef(*want))
 }

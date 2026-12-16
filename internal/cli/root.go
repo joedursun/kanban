@@ -51,7 +51,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.PersistentFlags().StringVar(&a.db, "db", defaultDB(), "database file (default $KANBAN_DB, then ~/.kanban/kanban.db)")
 	root.PersistentFlags().BoolVar(&a.asJSON, "json", false, "print JSON in place of text")
 	root.PersistentFlags().StringVar(&a.as, "as", "", "actor of writes: user, agent, agent:NAME or NAME (default $KANBAN_ACTOR, then user)")
-	root.AddCommand(a.serveCmd(), a.mcpCmd(), a.taskCmd(), a.projectCmd(), a.noteCmd(), a.labelCmd(), a.archiveCmd(), a.settingsCmd(),
+	root.AddCommand(a.serveCmd(), a.mcpCmd(), a.taskCmd(), a.projectCmd(), a.noteCmd(), a.labelCmd(), a.roleCmd(), a.archiveCmd(), a.settingsCmd(),
 		a.versionCmd())
 	root.SetArgs(args)
 	root.SetOut(stdout)
@@ -102,7 +102,7 @@ func (a *app) print(v any, text func(w io.Writer)) error {
 	return nil
 }
 
-// entityCmds returns "list" and "rm" commands for projects or labels.
+// entityCmds returns "list" and "rm" commands for projects, labels or roles.
 func (a *app) entityCmds(plural string, list func(context.Context, *kanban.Service) (any, []string, error),
 	find func(context.Context, *kanban.Service, string) (int64, string, error),
 	del func(*kanban.Service, context.Context, int64) error) []*cobra.Command {

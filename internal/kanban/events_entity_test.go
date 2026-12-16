@@ -279,3 +279,84 @@ func labelNamed(t *testing.T, task kanban.Task, name string) kanban.Label {
 	t.Fatalf("task %d has no label %q", task.ID, name)
 	return kanban.Label{}
 }
+
+func TestRoleCreatedEvent(t *testing.T) {
+	s := newService(t)
+	start := eventHead(t, s)
+	r := mustRole(t, s, "QA", "Test the error states.")
+	evs := eventsAfter(t, s, start)
+	wantEventNames(t, evs, kanban.EventRoleCreated)
+	wantNoTask(t, evs[0], nil)
+	wantEventData(t, evs[0], map[string]any{"role_id": r.ID, "name": "QA", "instructions": "Test the error states."})
+}
+
+// role.updated lists only the changed fields. A save with no change emits nothing.
+func TestRoleUpdatedEvent(t *testing.T) {
+	s := newService(t)
+	r := mustRole(t, s, "QA", "old")
+	mustCreate(t, s, kanban.CreateTaskInput{Title: "a", Role: "QA"})
+	tests := []struct {
+		name string
+		in   kanban.RoleInput
+		want map[string]any
+	}{
+		{"both", kanban.RoleInput{ID: r.ID, Name: "Tester", Instructions: ptr("new")}, map[string]any{
+			"name":         map[string]any{"from": "QA", "to": "Tester"},
+			"instructions": map[string]any{"from": "old", "to": "new"},
+		}},
+		{"instructions", kanban.RoleInput{ID: r.ID, Instructions: ptr("newer")}, map[string]any{
+			"instructions": map[string]any{"from": "new", "to": "newer"},
+		}},
+		{"name", kanban.RoleInput{ID: r.ID, Name: "QA"}, map[string]any{
+			"name": map[string]any{"from": "Tester", "to": "QA"},
+		}},
+	}
+	for _, tt := range tests {
+		start := eventHead(t, s)
+		if _, err := s.SaveRole(t.Context(), tt.in); err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		evs := eventsAfter(t, s, start)
+		wantEventNames(t, evs, kanban.EventRoleUpdated)
+		wantNoTask(t, evs[0], nil)
+		wantEventData(t, evs[0], map[string]any{"role_id": r.ID, "changes": tt.want})
+	}
+
+	start := eventHead(t, s)
+	if _, err := s.SaveRole(t.Context(), kanban.RoleInput{ID: r.ID, Name: "QA", Instructions: ptr("newer")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveRole(t.Context(), kanban.RoleInput{ID: r.ID}); err != nil {
+		t.Fatal(err)
+	}
+	wantEventNames(t, eventsAfter(t, s, start))
+}
+
+// A role delete gives role.deleted, then task.updated per task in ascending id, all in one tx.
+func TestRoleDeletedEvent(t *testing.T) {
+	s := newService(t)
+	p := mustProject(t, s, "Spike")
+	r := mustRole(t, s, "QA", "Test it.")
+	mustRole(t, s, "Other", "")
+	a := mustCreate(t, s, kanban.CreateTaskInput{Title: "a", Role: "QA", Project: "Spike"})
+	mustCreate(t, s, kanban.CreateTaskInput{Title: "no role"})
+	mustCreate(t, s, kanban.CreateTaskInput{Title: "other role", Role: "Other"})
+	b := mustCreate(t, s, kanban.CreateTaskInput{Title: "b", Role: "QA", Status: kanban.Done})
+	start := eventHead(t, s)
+
+	if err := s.DeleteRole(t.Context(), r.ID); err != nil {
+		t.Fatal(err)
+	}
+	evs := eventsAfter(t, s, start)
+	wantEventNames(t, evs, kanban.EventRoleDeleted, kanban.EventTaskUpdated, kanban.EventTaskUpdated)
+	wantOneTx(t, evs)
+	wantNoTask(t, evs[0], nil)
+	wantEventData(t, evs[0], map[string]any{"role_id": r.ID, "name": "QA", "task_ids": []int64{a.ID, b.ID}})
+	wantEventRef(t, evs[1], a.ID, "a", &p.ID, nil)
+	wantEventRef(t, evs[2], b.ID, "b", nil, nil)
+	for _, e := range evs[1:] {
+		wantEventData(t, e, map[string]any{"changes": map[string]any{
+			"role": map[string]any{"from": map[string]any{"id": r.ID, "name": "QA"}, "to": nil},
+		}})
+	}
+}

@@ -317,10 +317,12 @@ func (s *Service) archiveBatch(ctx context.Context, tx *txn, ids []int64, opts a
 func snapshot(ctx context.Context, tx *txn, id int64) (arcSnap, error) {
 	d := archiveDoc{Format: docFormat, Labels: []ArchivedLabel{}, Checklists: []docChecklist{}, Comments: []docComment{}, Attachments: []docAttachment{}}
 	t := &d.Task
-	var projectID sql.NullInt64
-	err := tx.QueryRowContext(ctx, `SELECT id, title, description, status, assignee, assignee_name, position, created_at, updated_at,
-  completed_at, restored_at, project_id FROM tasks WHERE id = ?`, id).Scan(&t.ID, &t.Title, &t.Description, &t.Status, &t.Assignee,
-		&t.AssigneeName, &t.Position, &t.CreatedAt, &t.UpdatedAt, &t.CompletedAt, &t.RestoredAt, &projectID)
+	var projectID, roleID sql.NullInt64
+	var roleCreated sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT t.id, t.title, t.description, t.status, t.assignee, t.assignee_name, t.position, t.created_at,
+  t.updated_at, t.completed_at, t.restored_at, t.project_id, r.id, r.created_at FROM tasks t LEFT JOIN roles r ON r.id = t.role_id
+  WHERE t.id = ?`, id).Scan(&t.ID, &t.Title, &t.Description, &t.Status, &t.Assignee, &t.AssigneeName, &t.Position, &t.CreatedAt,
+		&t.UpdatedAt, &t.CompletedAt, &t.RestoredAt, &projectID, &roleID, &roleCreated)
 	if err == sql.ErrNoRows {
 		return arcSnap{}, taskNotFound(id)
 	}
@@ -334,6 +336,9 @@ func snapshot(ctx context.Context, tx *txn, id int64) (arcSnap, error) {
 			return arcSnap{}, err
 		}
 		d.Project = p
+	}
+	if roleID.Valid {
+		d.Role = &docRole{ID: roleID.Int64, CreatedAt: roleCreated.String}
 	}
 	if err := eachRow(ctx, tx, "SELECT l.name, l.color FROM task_labels tl JOIN labels l ON l.id = tl.label_id WHERE tl.task_id = ? ORDER BY l.name, l.id",
 		[]any{id}, func(rows *sql.Rows) error {
@@ -734,6 +739,11 @@ func (s *Service) insertRestored(ctx context.Context, tx *txn, d archiveDoc, att
 			projectID = id
 		}
 	}
+	// A role is never made again. A deleted role gives no role.
+	role, err := liveRole(ctx, tx, d.Role)
+	if err != nil {
+		return err
+	}
 	createdLabels := []string{}
 	var labelIDs []int64
 	for _, l := range d.Labels {
@@ -763,8 +773,8 @@ func (s *Service) insertRestored(ctx context.Context, tx *txn, d archiveDoc, att
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, title, description, status, assignee, assignee_name, position, project_id,
-  created_at, updated_at, completed_at, restored_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Title, t.Description, t.Status, t.Assignee, t.AssigneeName, pos, projectID, t.CreatedAt, now, t.CompletedAt, now); err != nil {
+  role_id, created_at, updated_at, completed_at, restored_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Title, t.Description, t.Status, t.Assignee, t.AssigneeName, pos, projectID, roleID(role), t.CreatedAt, now, t.CompletedAt, now); err != nil {
 		return err
 	}
 	for _, lid := range labelIDs {

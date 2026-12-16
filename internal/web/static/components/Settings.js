@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { html } from '../html.js';
 import { inline, shortDateTime } from '../format.js';
 import { useStore, saveSettings, showToast, archiveBroken } from '../store.js';
+import { Icon } from '../icons.js';
+import { RoleDialog } from './RoleDialog.js';
 
 const MAX_DAYS = 3650;
 
@@ -62,9 +64,37 @@ function AutoArchive({ days }) {
   </div>`;
 }
 
+// Roles lists each role on one row with the start of its instructions. A row opens the role in a dialog.
+function Roles({ roles, limits }) {
+  // open is the role in the dialog. A new role has id 0.
+  const [open, setOpen] = useState(null);
+  const addButton = useRef();
+  return html`<section class="settings-group">
+    <div class="settings-head">
+      <h2>Roles</h2>
+      <button class="pill" ref=${addButton} onClick=${() => setOpen({ id: 0, name: '', instructions: '' })}><${Icon} name="plus" /> New role</button>
+    </div>
+    <p class="muted">A role tells the agent that does a ticket how to work. It is guidance, not a permission.</p>
+    ${roles.length > 0 &&
+    html`<ul class="role-list">
+      ${roles.map(
+        (r) => html`<li key=${r.id}>
+          <button class="role-row" onClick=${() => setOpen(r)}>
+            <span class="role-name">${r.name}</span>
+            <span class="role-preview">${r.instructions || 'No instructions'}</span>
+          </button>
+        </li>`,
+      )}
+    </ul>`}
+    ${open && html`<${RoleDialog} role=${open} limits=${limits} onClose=${() => setOpen(null)} fallback=${() => addButton.current} />`}
+  </section>`;
+}
+
 export function Settings() {
   const settings = useStore((s) => s.settings);
   const status = useStore((s) => s.archiveStatus);
+  const roles = useStore((s) => s.roles);
+  const limits = useStore((s) => s.meta?.limits);
   return html`<main class="settings">
     <h1>Settings</h1>
     <section class="settings-group">
@@ -78,5 +108,6 @@ export function Settings() {
         ${status.conflicts.length > 0 && html`<${Row} name="Duplicates"><${Conflicts} keys=${status.conflicts} /><//>`}
       </dl>`}
     </section>
+    <${Roles} roles=${roles} limits=${limits} />
   </main>`;
 }

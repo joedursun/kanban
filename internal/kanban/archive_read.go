@@ -405,6 +405,10 @@ func (s *Service) GetArchivedTask(ctx context.Context, id int64) (ArchivedTask, 
 	if at.ArchivedAt, err = parseTime(archivedAt); err != nil {
 		return at, err
 	}
+	// The role shows its current name with no instructions.
+	if at.Role, err = liveRole(ctx, s.db, d.Role); err != nil {
+		return at, err
+	}
 	live, err := queryIDs(ctx, s.db, "SELECT id FROM tasks WHERE id = ?", id)
 	at.OnBoard = len(live) > 0
 	return at, err

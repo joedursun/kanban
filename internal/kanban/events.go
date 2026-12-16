@@ -50,6 +50,10 @@ const (
 	EventLabelUpdated EventName = "label.updated"
 	EventLabelDeleted EventName = "label.deleted"
 
+	EventRoleCreated EventName = "role.created"
+	EventRoleUpdated EventName = "role.updated"
+	EventRoleDeleted EventName = "role.deleted"
+
 	EventTaskArchived       EventName = "task.archived"
 	EventTaskRestored       EventName = "task.restored"
 	EventTaskArchiveDeleted EventName = "task.archive_deleted"
@@ -67,6 +71,7 @@ var eventNames = setOf(
 	EventNoteCreated, EventNoteUpdated, EventNoteDeleted,
 	EventAttachmentAdded,
 	EventLabelCreated, EventLabelUpdated, EventLabelDeleted,
+	EventRoleCreated, EventRoleUpdated, EventRoleDeleted,
 	EventTaskArchived, EventTaskRestored, EventTaskArchiveDeleted, EventSettingsUpdated,
 )
 

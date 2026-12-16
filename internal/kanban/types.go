@@ -132,6 +132,32 @@ type NoteFilter struct {
 	IDs   []int64 // exact notes of the project
 }
 
+const (
+	RoleNameMax         = 40   // characters
+	RoleInstructionsMax = 4000 // characters
+)
+
+// Role tells the agent that does a task how to work.
+type Role struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	Instructions string `json:"instructions"`
+}
+
+// RoleRef is the role of a task. Instructions is set only by GetTask.
+type RoleRef struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	Instructions string `json:"instructions,omitempty"`
+}
+
+// RoleInput fields: an empty Name or a nil Instructions keeps the stored value. On create, nil is "".
+type RoleInput struct {
+	ID           int64   `json:"-"`
+	Name         string  `json:"name"`
+	Instructions *string `json:"instructions"`
+}
+
 type Label struct {
 	ID    int64  `json:"id"`
 	Name  string `json:"name"`
@@ -182,6 +208,7 @@ type Task struct {
 	AssigneeName      string          `json:"assignee_name"` // worker name; "" means no name
 	Position          int             `json:"position"`
 	Project           *ProjectRef     `json:"project"`
+	Role              *RoleRef        `json:"role"`   // nil means no role
 	Labels            []Label         `json:"labels"` // never nil, sorted by name
 	Links             []Link          `json:"links"`  // never nil, stored order
 	ChecklistProgress Progress        `json:"checklist_progress"`
@@ -256,6 +283,7 @@ type CreateTaskInput struct {
 	Assignee     Author           `json:"assignee"` // "" means user
 	AssigneeName string           `json:"assignee_name"`
 	Project      string           `json:"project"`
+	Role         string           `json:"role"` // role id or name; "", "0" or "none" means no role
 	Labels       []string         `json:"labels"`
 	Links        []string         `json:"links"`
 	Checklists   []ChecklistInput `json:"checklists"`
@@ -266,6 +294,7 @@ type UpdateTaskInput struct {
 	Title        *string   `json:"title"`
 	Description  *string   `json:"description"`
 	Project      *string   `json:"project"`
+	Role         *string   `json:"role"` // role id or name; "", "0" or "none" clears the role
 	Assignee     *Author   `json:"assignee"`
 	AssigneeName *string   `json:"assignee_name"` // "" clears the name
 	Labels       *[]string `json:"labels"`

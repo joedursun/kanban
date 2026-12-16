@@ -66,6 +66,7 @@ export function ArchivedPanel() {
         <span class="value"><${Icon} name=${task.assignee} size=${14} /> ${ACTORS[task.assignee] || task.assignee}</span>
         ${task.assignee_name && html`<span class="muted" title="Worker agent">${task.assignee_name}</span>`}
       <//>
+      ${task.role && html`<${Field} name="Role"><span class="value">${task.role.name}</span><//>`}
       <${Field} name="Project">${task.project ? html`<${ProjectChip} project=${task.project} />` : html`<span class="value muted">No project</span>`}<//>
       ${task.labels.length > 0 && html`<${Field} name="Labels"><div class="chips">${task.labels.map((l) => html`<${LabelChip} key=${l.name} label=${l} />`)}</div><//>`}
       ${task.links.length > 0 && html`<${Field} name="Links"><div class="chips">${task.links.map((l, i) => html`<${LinkChip} key=${i} link=${l} />`)}</div><//>`}

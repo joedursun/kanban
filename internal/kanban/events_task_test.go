@@ -1,6 +1,7 @@
 package kanban_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -49,11 +50,12 @@ func TestTaskCreatedEvent(t *testing.T) {
 	p := mustProject(t, s, "Kanban")
 	mustLabel(t, s, "bug")
 	mustLabel(t, s, "api")
+	r := mustRole(t, s, "QA", "Test it.")
 	mustCreate(t, s, kanban.CreateTaskInput{Title: "first"})
 	start := eventHead(t, s)
 
 	task := mustCreate(t, s, kanban.CreateTaskInput{
-		Title: "Add events", Description: "Emit the events.", Assignee: kanban.AuthorAgent, Project: "Kanban",
+		Title: "Add events", Description: "Emit the events.", Assignee: kanban.AuthorAgent, Project: "Kanban", Role: "qa",
 		Labels:     []string{"bug", "api"},
 		Links:      []string{"PRO-12", "https://github.com/o/r/pull/7"},
 		Checklists: []kanban.ChecklistInput{{Title: "Steps", Ordered: true, Items: []kanban.ItemInput{{Text: "one"}, {Text: "two"}}}},
@@ -64,6 +66,7 @@ func TestTaskCreatedEvent(t *testing.T) {
 	cl := task.Checklists[0]
 	wantEventData(t, evs[0], map[string]any{
 		"status": "todo", "position": 1, "assignee": "agent", "assignee_name": "", "description": "Emit the events.",
+		"role":   map[string]any{"id": r.ID, "name": "QA"},
 		"labels": []string{"api", "bug"},
 		"links": []map[string]any{
 			{"kind": "ticket", "label": "PRO-12", "url": ""},
@@ -84,7 +87,7 @@ func TestTaskCreatedEventEmptyLists(t *testing.T) {
 	wantEventNames(t, evs, kanban.EventTaskCreated)
 	wantEventRef(t, evs[0], task.ID, "bare", nil, nil)
 	wantEventData(t, evs[0], map[string]any{
-		"status": "backlog", "position": 0, "assignee": "user", "assignee_name": "", "description": "",
+		"status": "backlog", "position": 0, "assignee": "user", "assignee_name": "", "description": "", "role": nil,
 		"labels": []string{}, "links": []any{}, "checklists": []any{},
 	})
 }
@@ -132,16 +135,60 @@ func TestTaskUpdatedEventCutsDescription(t *testing.T) {
 	}})
 }
 
+// A role change goes into the changes of task.updated with the id and name. Other fields join it.
+func TestTaskUpdatedRoleEvent(t *testing.T) {
+	s := newService(t)
+	p := mustProject(t, s, "One")
+	qa := mustRole(t, s, "QA", "Test it.")
+	rev := mustRole(t, s, "Reviewer", "Read it.")
+	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "t", Project: "One"})
+	ref := func(r kanban.Role) map[string]any { return map[string]any{"id": r.ID, "name": r.Name} }
+	tests := []struct {
+		name string
+		in   kanban.UpdateTaskInput
+		want map[string]any
+	}{
+		{"set", kanban.UpdateTaskInput{Role: ptr("QA")}, map[string]any{"from": nil, "to": ref(qa)}},
+		{"change with title", kanban.UpdateTaskInput{Title: ptr("u"), Role: ptr(fmt.Sprint(rev.ID))}, map[string]any{"from": ref(qa), "to": ref(rev)}},
+		{"clear", kanban.UpdateTaskInput{Role: ptr("none")}, map[string]any{"from": ref(rev), "to": nil}},
+	}
+	for _, tt := range tests {
+		start := eventHead(t, s)
+		task = mustUpdate(t, s, task.ID, tt.in)
+		evs := eventsAfter(t, s, start)
+		wantEventNames(t, evs, kanban.EventTaskUpdated)
+		wantEventRef(t, evs[0], task.ID, task.Title, &p.ID, nil)
+		changes := map[string]any{"role": tt.want}
+		if tt.in.Title != nil {
+			changes["title"] = map[string]any{"from": "t", "to": "u"}
+		}
+		wantEventData(t, evs[0], map[string]any{"changes": changes})
+	}
+
+	// An update to the same role, or a clear of no role, emits nothing.
+	mustUpdate(t, s, task.ID, kanban.UpdateTaskInput{Role: ptr("QA")})
+	start := eventHead(t, s)
+	mustUpdate(t, s, task.ID, kanban.UpdateTaskInput{Role: ptr("qa")})
+	mustUpdate(t, s, task.ID, kanban.UpdateTaskInput{Role: ptr(fmt.Sprint(qa.ID))})
+	mustUpdate(t, s, task.ID, kanban.UpdateTaskInput{Role: ptr("")})
+	mustUpdate(t, s, task.ID, kanban.UpdateTaskInput{Role: ptr("0")})
+	evs := eventsAfter(t, s, start)
+	wantEventNames(t, evs, kanban.EventTaskUpdated)
+	wantEventData(t, evs[0], map[string]any{"changes": map[string]any{"role": map[string]any{"from": ref(qa), "to": nil}}})
+}
+
 // An update that sets the stored values emits nothing.
 func TestTaskUpdateNoChangeEmitsNothing(t *testing.T) {
 	s := newService(t)
 	mustProject(t, s, "One")
-	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "same", Description: "d", Project: "One",
+	r := mustRole(t, s, "QA", "")
+	task := mustCreate(t, s, kanban.CreateTaskInput{Title: "same", Description: "d", Project: "One", Role: "QA",
 		Labels: []string{"bug"}, Links: []string{"PRO-1"}})
 	start := eventHead(t, s)
 	mustUpdate(t, s, task.ID, kanban.UpdateTaskInput{Title: ptr("same")})
 	mustUpdate(t, s, task.ID, kanban.UpdateTaskInput{Title: ptr(" same "), Description: ptr("d"), Project: ptr("One"),
-		Assignee: ptr(kanban.AuthorUser), Labels: &[]string{"bug"}, Links: &[]string{"PRO-1"}})
+		Assignee: ptr(kanban.AuthorUser), Labels: &[]string{"bug"}, Links: &[]string{"PRO-1"}, Role: ptr("qa")})
+	mustUpdate(t, s, task.ID, kanban.UpdateTaskInput{Role: ptr(fmt.Sprint(r.ID))})
 	if evs := eventsAfter(t, s, start); len(evs) != 0 {
 		wantEventNames(t, evs)
 	}
@@ -214,7 +261,7 @@ func TestTaskCreatedEventAssigneeName(t *testing.T) {
 	wantEventNames(t, evs, kanban.EventTaskCreated)
 	wantEventRef(t, evs[0], task.ID, "t", nil, nil)
 	wantEventData(t, evs[0], map[string]any{
-		"status": "todo", "position": 0, "assignee": "agent", "assignee_name": worker, "description": "",
+		"status": "todo", "position": 0, "assignee": "agent", "assignee_name": worker, "description": "", "role": nil,
 		"labels": []string{}, "links": []any{}, "checklists": []any{},
 	})
 }

@@ -73,7 +73,7 @@ type meta struct {
 	Limits    limits              `json:"limits"`
 }
 
-// limits are the limits of projects, notes, attachments and the archive, so the web UI does not repeat them.
+// limits are the limits of projects, notes, attachments, the archive and roles, so the web UI does not repeat them.
 type limits struct {
 	ProjectDescription int `json:"project_description"`
 	NoteTitle          int `json:"note_title"`
@@ -82,6 +82,8 @@ type limits struct {
 	Attachment         int `json:"attachment"`   // bytes
 	BulkIDs            int `json:"bulk_ids"`     // ids in one archive, restore or delete call
 	ArchivePage        int `json:"archive_page"` // rows in one archive page
+	RoleName           int `json:"role_name"`
+	RoleInstructions   int `json:"role_instructions"`
 }
 
 type commentEditInput struct {
@@ -123,7 +125,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("GET /api/meta", s.handle(http.StatusOK, func(*http.Request) (any, error) {
 		return meta{Version: kanban.Version, KeyPrefix: kanban.KeyPrefix, Statuses: kanban.StatusList(), Views: kanban.Views,
 			Palette: kanban.Palette, Limits: limits{kanban.ProjectDescriptionMax, kanban.NoteTitleMax, kanban.NoteBodyMax,
-				kanban.PinnedNotesMax, kanban.AttachmentMax, kanban.MaxBulkIDs, kanban.MaxArchivePage}}, nil
+				kanban.PinnedNotesMax, kanban.AttachmentMax, kanban.MaxBulkIDs, kanban.MaxArchivePage, kanban.RoleNameMax,
+				kanban.RoleInstructionsMax}}, nil
 	}))
 	mux.HandleFunc("GET /api/events", s.events)
 
@@ -230,6 +233,23 @@ func (s *Server) routes(mux *http.ServeMux) {
 	}))
 	mux.Handle("DELETE /api/labels/{id}", s.byID(0, func(ctx context.Context, _ *http.Request, id int64) (any, error) {
 		return nil, svc.DeleteLabel(ctx, id)
+	}))
+
+	mux.Handle("GET /api/roles", s.handle(http.StatusOK, func(r *http.Request) (any, error) {
+		roles, err := svc.ListRoles(r.Context())
+		return map[string][]kanban.Role{"roles": roles}, err
+	}))
+	mux.Handle("POST /api/roles", s.handle(http.StatusCreated, func(r *http.Request) (any, error) {
+		return body(r, func(in kanban.RoleInput) (kanban.Role, error) { return svc.SaveRole(r.Context(), in) })
+	}))
+	mux.Handle("PATCH /api/roles/{id}", s.byID(http.StatusOK, func(ctx context.Context, r *http.Request, id int64) (any, error) {
+		return body(r, func(in kanban.RoleInput) (kanban.Role, error) {
+			in.ID = id
+			return svc.SaveRole(ctx, in)
+		})
+	}))
+	mux.Handle("DELETE /api/roles/{id}", s.byID(0, func(ctx context.Context, _ *http.Request, id int64) (any, error) {
+		return nil, svc.DeleteRole(ctx, id)
 	}))
 
 	s.archiveRoutes(mux)

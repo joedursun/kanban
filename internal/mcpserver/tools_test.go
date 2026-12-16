@@ -24,7 +24,10 @@ var readOnlyTools = []string{"list_tasks", "get_task", "list_projects_and_labels
 // destructiveTools keep the default DestructiveHint.
 var destructiveTools = []string{"delete_task", "delete_checklist", "delete_comment", "delete_project_note"}
 
-const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment. Call edit_comment or delete_comment to change or remove your own comment. Each task has an assignee, user or agent. A task of the agent can have an assignee_name, the name of one worker agent. If a coordinator gave you a worker name, pass it as actor on each write. Then your queue is list_tasks with assignee_name set to that name, and you work only on those tasks. Otherwise your queue is list_tasks with assignee_name none, the agent tasks with no name. This is the queue of a coordinator and of an agent that works alone, with any actor name. If your prompt gives you a task key, work only on that task. Do not take tasks from the queue. Before you work on a task, read it and its comments with get_task. Continue a task that is in_progress first. Next, take a task in blocked or in_review. The user assigned it back to you with new comments, so read them, move the task to in_progress, and continue. Otherwise take the first todo task; the user orders that column. Move a task to in_progress when you start it. When you finish, move it to in_review, which assigns it back to the user. If you need the user, add a comment and move the task to blocked. A project has a description and notes. A note is one fact that many tasks of the project use: a constraint, a closed decision, or the path of a plan file. For a task with a project, get_task returns the project description, the pinned notes in full, and the id and title of each other note. With no task, call get_project to read the same block. Call list_project_notes to read the other notes that apply to your work. Do not copy a project note into a task. When a decision task closes, write the answer as a note with save_project_note and put the source link in the body. A note title states the fact. Pin a note only if a task can cause damage without it. Call wait_for_events to learn what changed on the board. It returns the events after cursor, and it blocks until an event matches or timeout_ms ends. Pass the returned cursor to the next call. To start, call it with timeout_ms 0, then call list_tasks once. If your client supports resource subscriptions, subscribe to kanban://events, kanban://projects/{id}/events or kanban://tasks/{key}/events. An update has no payload, so call wait_for_events when one arrives. Each write tool takes an optional actor argument, your agent name for that call. A coordinator passes actor on its own writes and gives only that name in exclude_actors. To give a task to a worker, a coordinator calls update_task with assignee agent and assignee_name set to the name of the worker. A move to blocked, in_review or done clears assignee_name. An agent that uses the kanban CLI sets the environment variable KANBAN_ACTOR to NAME, agent or agent:NAME. " + archiveInstructions
+const designInstructions = "Kanban is the user's personal task board. A task has a key like K-12, a status, an optional project, labels, links to external tickets or pull requests, and checklists. Statuses are backlog, todo, in_progress, blocked, in_review, done. A checklist can be ordered. In an ordered checklist you must complete items from the top down. Call list_tasks to find tasks and get_task to read one task with its checklists before you change it. Call add_comment to add a comment to a task or to reply to a comment. Call edit_comment or delete_comment to change or remove your own comment. Each task has an assignee, user or agent. A task of the agent can have an assignee_name, the name of one worker agent. If a coordinator gave you a worker name, pass it as actor on each write. Then your queue is list_tasks with assignee_name set to that name, and you work only on those tasks. Otherwise your queue is list_tasks with assignee_name none, the agent tasks with no name. This is the queue of a coordinator and of an agent that works alone, with any actor name. If your prompt gives you a task key, work only on that task. Do not take tasks from the queue. Before you work on a task, read it and its comments with get_task. Continue a task that is in_progress first. Next, take a task in blocked or in_review. The user assigned it back to you with new comments, so read them, move the task to in_progress, and continue. Otherwise take the first todo task; the user orders that column. Move a task to in_progress when you start it. When you finish, move it to in_review, which assigns it back to the user. If you need the user, add a comment and move the task to blocked. A project has a description and notes. A note is one fact that many tasks of the project use: a constraint, a closed decision, or the path of a plan file. For a task with a project, get_task returns the project description, the pinned notes in full, and the id and title of each other note. With no task, call get_project to read the same block. Call list_project_notes to read the other notes that apply to your work. Do not copy a project note into a task. When a decision task closes, write the answer as a note with save_project_note and put the source link in the body. A note title states the fact. Pin a note only if a task can cause damage without it. Call wait_for_events to learn what changed on the board. It returns the events after cursor, and it blocks until an event matches or timeout_ms ends. Pass the returned cursor to the next call. To start, call it with timeout_ms 0, then call list_tasks once. If your client supports resource subscriptions, subscribe to kanban://events, kanban://projects/{id}/events or kanban://tasks/{key}/events. An update has no payload, so call wait_for_events when one arrives. Each write tool takes an optional actor argument, your agent name for that call. A coordinator passes actor on its own writes and gives only that name in exclude_actors. To give a task to a worker, a coordinator calls update_task with assignee agent and assignee_name set to the name of the worker. A move to blocked, in_review or done clears assignee_name. An agent that uses the kanban CLI sets the environment variable KANBAN_ACTOR to NAME, agent or agent:NAME. " + roleInstructions + " " + archiveInstructions
+
+// roleInstructions are the role rules before the archive sentence.
+const roleInstructions = "A task can have a role. get_task returns it in role, with the name and the full instructions of the role. The role tells the agent that does the task how to work. The task description and the comments of the user override the role. An agent that gives the task to a worker does not use the role. It gives the worker the task key and tells the worker to call get_task first. list_tasks shows only the role name, so a coordinator can pick a matching worker. To set or remove the role of a task, call update_task with role. Call list_projects_and_labels to find the role names. Only the user can create, edit or delete a role. A move does not change the role."
 
 // archiveInstructions is the sentence of plan 7 at the end of the instructions.
 const archiveInstructions = "An archived task is not on the board. Call search_archive to find archived tasks and get_archived_task to read one. Only the user can archive, restore or delete them."
@@ -760,5 +763,75 @@ func TestListTasksSizeLimit(t *testing.T) {
 	}
 	if n := len(mustJSON(t, res.StructuredContent)); n >= 20000 {
 		t.Fatalf("list_tasks structured content is %d characters, want less than 20000", n)
+	}
+}
+
+// Agents set and clear the role of a task. Only get_task returns the instructions.
+func TestRoleTools(t *testing.T) {
+	svc, cs := newSession(t)
+	tools := listTools(t, cs)
+	for name, words := range map[string][]string{
+		"get_task":                 {"role", "instructions"},
+		"create_task":              {"role", "only the user can create a role"},
+		"update_task":              {"role", "none", "removes"},
+		"list_tasks":               {"role"},
+		"list_projects_and_labels": {"role"},
+		"get_archived_task":        {"role", "no instructions"},
+	} {
+		if desc := tools[name].Description; !hasSentence(desc, words...) {
+			t.Fatalf("%s description has no sentence with %q: %q", name, words, desc)
+		}
+	}
+	for _, name := range []string{"create_task", "update_task"} {
+		if props, _ := tools[name].InputSchema.(map[string]any)["properties"].(map[string]any); props["role"] == nil {
+			t.Fatalf("%s input schema has no role property", name)
+		}
+	}
+	instructions := "Test the error states."
+	qa, err := svc.SaveRole(t.Context(), kanban.RoleInput{Name: "QA", Instructions: &instructions})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	created := callAs[mcpserver.CreateResult](t, cs, "create_task", map[string]any{"title": "x", "role": "qa"})
+	task := callTask(t, cs, "get_task", map[string]any{"task": created.Key})
+	if want := (kanban.RoleRef{ID: qa.ID, Name: "QA", Instructions: qa.Instructions}); task.Role == nil || *task.Role != want {
+		t.Fatalf("get_task role = %+v, want %+v", task.Role, want)
+	}
+	res, tasks := listTaskMaps(t, cs, map[string]any{})
+	if len(tasks) != 1 || tasks[0]["role"] != "QA" {
+		t.Fatalf("list_tasks = %v, want role QA", tasks)
+	}
+	if data := mustJSON(t, res.StructuredContent); strings.Contains(data, "instructions") || strings.Contains(data, "error states") {
+		t.Fatalf("list_tasks result has the instructions: %s", data)
+	}
+
+	cat := structured[map[string]any](t, callOK(t, cs, "list_projects_and_labels", map[string]any{}))
+	if a, b := mustJSON(t, cat["roles"]), fmt.Sprintf(`[{"id":%d,"name":"QA"}]`, qa.ID); a != b {
+		t.Fatalf("catalog roles = %s, want %s", a, b)
+	}
+
+	if msg := callErr(t, cs, "update_task", map[string]any{"task": created.Key, "role": "Ghost"}); !strings.Contains(msg, `role "Ghost" not found`) {
+		t.Fatalf("update_task with an unknown role = %q, want role not found", msg)
+	}
+	callErr(t, cs, "create_task", map[string]any{"title": "y", "role": "Ghost"})
+	if roles, err := svc.ListRoles(t.Context()); err != nil || len(roles) != 1 {
+		t.Fatalf("ListRoles = %+v, %v, want only QA", roles, err)
+	}
+
+	callOK(t, cs, "update_task", map[string]any{"task": created.Key, "role": ""})
+	if task := callTask(t, cs, "get_task", map[string]any{"task": created.Key}); task.Role != nil {
+		t.Fatalf("get_task role after clear = %+v, want nil", task.Role)
+	}
+	_, tasks = listTaskMaps(t, cs, map[string]any{})
+	if _, ok := tasks[0]["role"]; ok {
+		t.Fatalf("list_tasks task with no role = %v, want no role key", tasks[0])
+	}
+
+	callOK(t, cs, "update_task", map[string]any{"task": created.Key, "role": fmt.Sprint(qa.ID)})
+	archiveIDs(t, svc, created.ID)
+	at := structured[map[string]any](t, callOK(t, cs, "get_archived_task", map[string]any{"task": created.Key}))
+	if a, b := mustJSON(t, at["role"]), fmt.Sprintf(`{"id":%d,"name":"QA"}`, qa.ID); a != b {
+		t.Fatalf("get_archived_task role = %s, want %s", a, b)
 	}
 }

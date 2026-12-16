@@ -127,6 +127,15 @@ func mustLabel(t *testing.T, s *kanban.Service, name string) kanban.Label {
 	return l
 }
 
+func mustRole(t *testing.T, s *kanban.Service, name, instructions string) kanban.Role {
+	t.Helper()
+	r, err := s.SaveRole(t.Context(), kanban.RoleInput{Name: name, Instructions: &instructions})
+	if err != nil {
+		t.Fatalf("SaveRole(%q): %v", name, err)
+	}
+	return r
+}
+
 func mustNote(t *testing.T, s *kanban.Service, project string, in kanban.NoteInput) kanban.Note {
 	t.Helper()
 	n, err := s.CreateNote(t.Context(), project, in)

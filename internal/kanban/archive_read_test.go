@@ -475,7 +475,7 @@ func TestArchivedSummaryFields(t *testing.T) {
 
 // archivedTaskKeys are the JSON keys of an ArchivedTask.
 var archivedTaskKeys = []string{
-	"id", "key", "title", "description", "status", "assignee", "assignee_name", "position", "project", "labels", "links",
+	"id", "key", "title", "description", "status", "assignee", "assignee_name", "position", "project", "role", "labels", "links",
 	"checklist_progress", "comment_count", "created_at", "updated_at", "completed_at", "checklists", "comments",
 	"archived_at", "on_board", "attachments",
 }

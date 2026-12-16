@@ -46,7 +46,7 @@ function query(params) {
   return s ? '?' + s : '';
 }
 
-// entity returns save and remove calls for /api/projects or /api/labels.
+// entity returns save and remove calls for /api/projects, /api/labels or /api/roles.
 function entity(path) {
   return {
     save: (id, body) => (id ? request('PATCH', `${path}/${id}`, body) : request('POST', path, body)),
@@ -78,6 +78,8 @@ export const api = {
   saveNote: (id, body) => request('PATCH', `/notes/${id}`, body),
   deleteNote: (id) => request('DELETE', `/notes/${id}`),
   label: entity('/labels'),
+  roles: () => request('GET', '/roles'),
+  role: entity('/roles'),
   settings: () => request('GET', '/settings'),
   saveSettings: (body) => request('PATCH', '/settings', body),
   archiveStatus: () => request('GET', '/archive/status'),

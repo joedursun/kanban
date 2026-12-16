@@ -13,15 +13,19 @@ const keepsEscape = (e) => e.target.matches?.('.editing') || (inTextField(e) && 
 // and Tab stays in it. Focus starts on the element with data-autofocus, else on the dialog.
 // On close, focus goes back to the opener, or to the element that fallback(opener) returns
 // when the opener is gone or disabled.
-export function Dialog({ title, onClose, class: cls = '', fallback, children }) {
+// With closeFromField, Escape in a field with text also calls onClose, which must then protect the text.
+export function Dialog({ title, onClose, class: cls = '', fallback, closeFromField, children }) {
   const ref = useRef();
+  // The key listener lives as long as the dialog, so it reads the onClose of the last render.
+  const close = useRef();
+  close.current = onClose;
   useEffect(() => {
     // Capture runs first, so Escape does not reach the panel below.
     const onKey = (e) => {
       if (e.key === 'Tab') return trapTab(e, ref.current);
       if (e.key !== 'Escape') return;
       e.preventDefault();
-      if (!keepsEscape(e)) onClose();
+      if (closeFromField || !keepsEscape(e)) close.current();
     };
     window.addEventListener('keydown', onKey, true);
     const opener = document.activeElement;

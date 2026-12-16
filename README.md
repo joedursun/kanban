@@ -58,7 +58,7 @@ Then assign a task to the agent in the UI and ask Claude Code to work its kanban
 
 ## What is on the board
 
-A task has a key such as `K-12`, a title, a description, a status, an assignee with an optional worker name, an optional project, labels, links, checklists, and comments.
+A task has a key such as `K-12`, a title, a description, a status, an assignee with an optional worker name, an optional role, an optional project, labels, links, checklists, and comments.
 
 The board has six columns: Backlog, Todo, In Progress, Blocked, In Review, and Done. The Active view shows all columns except Backlog. The Backlog and All views show the rest. A Done task stays on the board until it goes to the [archive](#archive).
 
@@ -69,6 +69,7 @@ The board has six columns: Backlog, Todo, In Progress, Blocked, In Review, and D
 - **Checklists.** A task can have several. In an ordered checklist, the checkbox of an item stays disabled until every item above it is done. Reorder items by drag, or with Alt+Up and Alt+Down.
 - **Comments.** Each comment can have replies, one level deep. Cmd+Enter or Ctrl+Enter sends. You can edit and delete any comment. The agent can edit and delete only its own comments.
 - **Attachments.** Drop or paste an image or a file into a description or a comment. Images show inline and other files show as links. The limit is 10 MB per file. The file is stored in the database, and its type comes from its bytes, not from its name.
+- **Roles.** A role has a name and instructions of up to 4000 characters, such as "Reproduce the bug first, test the empty and error states, and list what you did not test". Add, edit and delete roles in Settings. A task has one role or none. The agent that does the task gets the instructions from `get_task` and follows them. The task description and your comments override the role. The role stays when the status or the assignee changes. A delete removes the role from each task that has it. Agents can set or remove the role of a task, but only you can add, edit or delete a role. A role is guidance, not a permission. It does not limit the tools of an agent, and a worker that does not call `get_task` does not see it. Put a longer procedure in a repo file or a skill, and name it in the role.
 - **Projects.** A project has a description of up to 2000 characters and a list of notes. A note is one fact that many tasks depend on, such as "Postgres 15 is the minimum version". When the agent reads a task, it gets the project description and the pinned notes with it, so you write that context once.
 
 Text is plain. The UI renders line breaks, `code` spans in backticks, URLs, and attachment references. It does not render Markdown.
@@ -87,7 +88,7 @@ The MCP server sends the agent its instructions when it connects, so you do not 
 
 A move to Blocked, In Review, or Done assigns the task back to you. Your side of the loop is short. Read the comment, reply, and click the assignee chip to send the task back, or drag it to Done.
 
-`list_tasks` returns summaries: id, key, title, status, assignee, assignee name, position, project and label names, links, checklist progress, comment count and completion time. It omits the description, so the agent reads a task with `get_task`.
+`list_tasks` returns summaries: id, key, title, status, assignee, assignee name, position, project, role and label names, links, checklist progress, comment count and completion time. It omits the description, so the agent reads a task with `get_task`.
 
 A write tool returns a short result, not the task. The result has the id, key, title, status, assignee and assignee name, position, checklist progress and comment count of the task. It also has the ids that the next call needs. `create_task` gives the id of each new checklist and its item ids. `save_checklist` and `check_items` give the changed checklists, with the id, done state and blocked state of each item and the next item id. `add_comment` and `edit_comment` give the comment id and the thread id. `move_task` gives the keys of the tasks above and below it in the column. `delete_checklist` and `delete_comment` give the deleted entry. No write result has the description, comment bodies, checklist item text or project context. To read them, the agent calls `get_task`.
 
@@ -207,8 +208,9 @@ The events by group:
 | Note | `note.created`, `note.updated`, `note.deleted` |
 | Attachment | `attachment.added` |
 | Label | `label.created`, `label.updated`, `label.deleted` |
+| Role | `role.created`, `role.updated`, `role.deleted` |
 
-Label events have no task and no project, so only the board scope returns them.
+Label and role events have no task and no project, so only the board scope returns them.
 
 A client that supports MCP resource subscriptions can subscribe to `kanban://events`, `kanban://projects/{id}/events` or `kanban://tasks/{key}/events`. The update notification has no payload, so the client then calls `wait_for_events`.
 
@@ -307,6 +309,8 @@ kanban project add "Website" --description "Relaunch of the marketing site"
 kanban task add "Draft the pricing page" -p Website -l copy -a agent
 kanban task list -a agent
 kanban task assign K-1 agent --assignee-name worker-k31
+kanban role add QA -i "Reproduce the bug first, test the empty and error states, and list what you did not test"
+kanban task role K-1 QA
 kanban task list --assignee-name none
 kanban task move K-1 in_progress
 kanban task show K-1
@@ -320,6 +324,8 @@ By default, CLI writes show as `user`. An agent that runs the CLI sets `KANBAN_A
 ## Archive
 
 A Done task goes to the archive 14 days after you complete it. An archived task keeps its key, description, links, checklists, comments, and attachments. It is not on the board, and `list_tasks` does not show it. Open the Archive tab to search the archive, read a task, restore it, or delete it for good. A restored task gets its key back, and its 14 days start again from the restore.
+
+An archived task shows the current name of its role. A restored task gets its role back with the current name and instructions. If you deleted the role, the archived task has no role, and a restore does not add the role again. A new role with the same name does not attach to the archived task.
 
 `kanban serve` and `kanban mcp` archive old Done tasks when they start and then each hour. To change the 14 days, open Settings in the UI or run `kanban settings --auto-archive-days 30`. The value `0` stops the automatic archive. To archive tasks yourself, use the archive button in the header of the Done and Backlog columns, "Archive task" in the task panel, or `kanban archive add`.
 

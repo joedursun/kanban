@@ -28,36 +28,48 @@ func ParseTaskRef(ref string) (int64, error) {
 	return 0, invalid("task", "invalid task reference %q, want a key such as %s or a number", ref, TaskKey(12))
 }
 
-// entity is the shared shape of a project and a label.
+// entity is the shared shape of a project, a label and a role.
 type entity struct {
 	ID          int64
 	Name        string
-	Color       string
-	Description string // "" for a label
-	Count       int    // open tasks for a project, 0 for a label
+	Color       string // "" for a role
+	Description string // the instructions of a role; "" for a label
+	Count       int    // open tasks for a project, 0 for a label and a role
 }
 
-// entityTable describes a table of named, colored entities.
+// entityTable describes a table of named entities.
 type entityTable struct {
-	kind  string // "project" or "label"
-	table string
-	count string // SQL expression for entity.Count, with the row aliased as e
-	desc  string // SQL expression for entity.Description
+	kind    string // "project", "label" or "role"
+	table   string
+	count   string // SQL expression for entity.Count, with the row aliased as e
+	desc    string // SQL expression for entity.Description
+	colored bool   // the table has a color column
 }
 
 var (
 	projectTable = entityTable{"project", "projects",
-		"(SELECT count(*) FROM tasks t WHERE t.project_id = e.id AND t.status != 'done')", "e.description"}
-	labelTable = entityTable{"label", "labels", "0", "''"}
+		"(SELECT count(*) FROM tasks t WHERE t.project_id = e.id AND t.status != 'done')", "e.description", true}
+	labelTable = entityTable{"label", "labels", "0", "''", true}
+	roleTable  = entityTable{"role", "roles", "0", "e.instructions", false}
 )
 
 var hexColorRE = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
-// noneRef is the ref that means no project. In a task filter it also means the agent tasks with no worker name.
+// noneRef is the ref that means no project or no role. In a task filter it also means the agent tasks with no worker name.
 const noneRef = "none"
 
+// isNoneRef reports whether ref means no entity: "", "0" or "none".
+func isNoneRef(ref string) bool {
+	ref = strings.TrimSpace(ref)
+	return ref == "" || ref == "0" || strings.EqualFold(ref, noneRef)
+}
+
 func (et entityTable) selectSQL() string {
-	return "SELECT e.id, e.name, e.color, " + et.desc + ", " + et.count + " FROM " + et.table + " e "
+	color := "''"
+	if et.colored {
+		color = "e.color"
+	}
+	return "SELECT e.id, e.name, " + color + ", " + et.desc + ", " + et.count + " FROM " + et.table + " e "
 }
 
 func scanEntity(row interface{ Scan(...any) error }) (entity, error) {
@@ -111,6 +123,7 @@ func (et entityTable) find(ctx context.Context, tx *txn, ref string) (entity, er
 }
 
 // save creates an entity when id is 0 and updates it otherwise. An empty name or color keeps the old value.
+// A table with no color ignores color.
 // It returns the entity before and after the write. old is the zero entity for a create.
 func (et entityTable) save(ctx context.Context, tx *txn, now string, id int64, name, color string) (old, e entity, err error) {
 	name = strings.TrimSpace(name)
@@ -129,14 +142,16 @@ func (et entityTable) save(ctx context.Context, tx *txn, now string, id int64, n
 	if name == "" {
 		return old, e, invalid("name", "%s name is empty", et.kind)
 	}
-	if color == "" {
+	if !et.colored {
+		color = ""
+	} else if color == "" {
 		var n int
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+et.table).Scan(&n); err != nil {
 			return old, e, err
 		}
 		color = Palette[n%len(Palette)]
 	}
-	if !hexColorRE.MatchString(color) {
+	if et.colored && !hexColorRE.MatchString(color) {
 		return old, e, invalid("color", "invalid color %q, want #rrggbb", color)
 	}
 	if dup, ok, err := et.byName(ctx, tx, name); err != nil {
@@ -144,16 +159,21 @@ func (et entityTable) save(ctx context.Context, tx *txn, now string, id int64, n
 	} else if ok && dup.ID != id {
 		return old, e, conflict("a %s named %q already exists", et.kind, dup.Name)
 	}
+	cols, sets, args := "name", "name = ?", []any{name}
+	if et.colored {
+		cols, sets, args = "name, color", "name = ?, color = ?", append(args, color)
+	}
 	if id == 0 {
-		res, err := tx.ExecContext(ctx, "INSERT INTO "+et.table+" (name, color, created_at) VALUES (?, ?, ?)",
-			name, color, now)
+		res, err := tx.ExecContext(ctx, "INSERT INTO "+et.table+" ("+cols+", created_at) VALUES ("+placeholders(len(args)+1)+")",
+			append(args, now)...)
 		if err != nil {
 			return old, e, err
 		}
 		if id, err = res.LastInsertId(); err != nil {
 			return old, e, err
 		}
-	} else if _, err := tx.ExecContext(ctx, "UPDATE "+et.table+" SET name = ?, color = ? WHERE id = ?", name, color, id); err != nil {
+	} else if _, err := tx.ExecContext(ctx, "UPDATE "+et.table+" SET "+sets+" WHERE id = ?",
+		append(args, id)...); err != nil {
 		return old, e, err
 	}
 	e, _, err = et.get(ctx, tx, "WHERE e.id = ?", id)

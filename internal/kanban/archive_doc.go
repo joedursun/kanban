@@ -18,6 +18,7 @@ type archiveDoc struct {
 	Format      int             `json:"format"`
 	Task        docTask         `json:"task"`
 	Project     *docProject     `json:"project"`
+	Role        *docRole        `json:"role,omitempty"` // nil: no role
 	Labels      []ArchivedLabel `json:"labels"`
 	Links       []Link          `json:"links"`
 	Checklists  []docChecklist  `json:"checklists"`
@@ -46,6 +47,12 @@ type docProject struct {
 	Color       string `json:"color"`
 	Description string `json:"description"`
 	CreatedAt   string `json:"created_at"`
+}
+
+// docRole names a live role. Reads and restores use the live role with the same id and created_at.
+type docRole struct {
+	ID        int64  `json:"id"`
+	CreatedAt string `json:"created_at"`
 }
 
 type docChecklist struct {

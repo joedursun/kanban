@@ -639,7 +639,8 @@ const rebuildTasksSQL = `CREATE TABLE tasks_new (
   completed_at TEXT,
   assignee     TEXT NOT NULL DEFAULT 'user',
   assignee_name TEXT NOT NULL DEFAULT '',
-  restored_at  TEXT
+  restored_at  TEXT,
+  role_id      INTEGER REFERENCES roles(id) ON DELETE SET NULL
 );
 INSERT INTO tasks_new SELECT * FROM tasks;
 DELETE FROM sqlite_sequence WHERE name = 'tasks_new';
@@ -648,7 +649,8 @@ DROP TABLE tasks;
 ALTER TABLE tasks_new RENAME TO tasks;
 CREATE INDEX tasks_status_position ON tasks(status, position);
 CREATE INDEX tasks_project ON tasks(project_id);
-CREATE INDEX tasks_done_clock ON tasks(status, completed_at);`
+CREATE INDEX tasks_done_clock ON tasks(status, completed_at);
+CREATE INDEX tasks_role ON tasks(role_id);`
 
 // A migration can rebuild a parent table. DROP TABLE does not cascade, so the child rows stay.
 // The AUTOINCREMENT counter moves to the new table, so the id of the deleted top task is not used again.
@@ -1146,5 +1148,58 @@ func TestUpgradeV7AddsAssigneeName(t *testing.T) {
 	}
 	if task.Assignee != AuthorAgent || task.AssigneeName != "" {
 		t.Fatalf("assignee, assignee_name = %q, %q, want agent, empty", task.Assignee, task.AssigneeName)
+	}
+}
+
+// The real Open upgrades a version 9 database. Old tasks have no role.
+func TestUpgradeV9AddsRoles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "k.db")
+	old := openFS(t, path, migrationsThrough(t, 9))
+	if tableExists(t, old.db, "roles") {
+		t.Fatal("roles exists at version 9")
+	}
+	if _, err := old.db.ExecContext(t.Context(), `INSERT INTO tasks
+		(id, title, status, position, created_at, updated_at) VALUES (1, 'Seeded', 'todo', 0, ?, ?)`, seedTime, seedTime); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	s := openInternal(t, path)
+	if v := userVersion(t, s.db); v != latestMigration(t) {
+		t.Fatalf("user_version = %d, want %d", v, latestMigration(t))
+	}
+	var roleID sql.NullInt64
+	if err := s.db.QueryRowContext(t.Context(), "SELECT role_id FROM tasks WHERE id = 1").Scan(&roleID); err != nil {
+		t.Fatalf("read role_id: %v", err)
+	}
+	if roleID.Valid {
+		t.Fatalf("role_id = %d, want NULL", roleID.Int64)
+	}
+	task, err := s.GetTask(t.Context(), 1)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if task.Role != nil {
+		t.Fatalf("role = %+v, want nil", task.Role)
+	}
+}
+
+// A new role never gets the id of a deleted role.
+func TestRoleIDNotReused(t *testing.T) {
+	s := openInternal(t, filepath.Join(t.TempDir(), "k.db"))
+	ctx := t.Context()
+	first, err := s.SaveRole(ctx, RoleInput{Name: "QA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteRole(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.SaveRole(ctx, RoleInput{Name: "QA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID <= first.ID {
+		t.Fatalf("new role id = %d, want above the deleted id %d", second.ID, first.ID)
 	}
 }

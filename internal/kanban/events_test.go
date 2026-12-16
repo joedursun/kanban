@@ -7,7 +7,7 @@ import (
 	"github.com/joedursun/kanban/internal/kanban"
 )
 
-// The catalogue has the 30 names of the design, and no other name.
+// The catalogue has the names of the design, and no other name.
 func TestEventCatalogue(t *testing.T) {
 	names := []string{
 		"task.created", "task.updated", "task.assigned", "task.moved", "task.reordered", "task.deleted",
@@ -20,6 +20,7 @@ func TestEventCatalogue(t *testing.T) {
 		"note.created", "note.updated", "note.deleted",
 		"attachment.added",
 		"label.created", "label.updated", "label.deleted",
+		"role.created", "role.updated", "role.deleted",
 	}
 	for _, n := range names {
 		if !kanban.IsEventName(n) {
