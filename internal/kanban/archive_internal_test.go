@@ -3,6 +3,7 @@ package kanban
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -10,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -317,7 +320,7 @@ func TestArcFailNeedsArchiveDamage(t *testing.T) {
 	if _, err := s.archive(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.arcFail(codeErr(sqliteCorrupt)); err == nil {
+	if err := s.arcFail(t.Context(), codeErr(sqliteCorrupt)); err == nil {
 		t.Fatal("arcFail returned nil")
 	}
 	if _, err := s.archive(t.Context(), false); err != nil {
@@ -365,5 +368,41 @@ func TestNotDamageCodes(t *testing.T) {
 		if state, _, _ := unread(t.Context(), codeErr(code)); state != ArchiveDamaged {
 			t.Errorf("unread(code %d) state = %q, want damaged", code, state)
 		}
+	}
+}
+
+// A board path with pattern characters still shows the recovering sets and loses its temp files.
+func TestArchiveFilesInPatternPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "boards [work")
+	path := filepath.Join(dir, "archive.db")
+	set := path + ".recovering-1"
+	for _, p := range []string{set, set + "-wal", path + ".tmp-1"} {
+		if err := ensureFile(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sets, err := recoveringSets(path)
+	if err != nil || !slices.Equal(sets, []string{set}) {
+		t.Fatalf("recoveringSets(%q) = %v, %v, want [%s]", path, sets, err, set)
+	}
+	removeTemps(path + ".tmp-")
+	if _, err := os.Stat(path + ".tmp-1"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat of the temp file after removeTemps = %v, want not exist", err)
+	}
+}
+
+// A cancelled context during the quick_check of arcFail does not mark the archive damaged.
+func TestArcFailCancelIsNotDamage(t *testing.T) {
+	s := openInternal(t, filepath.Join(t.TempDir(), "k.db"))
+	if _, err := s.archive(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.arcFail(ctx, codeErr(sqliteCorrupt)); err == nil {
+		t.Fatal("arcFail returned nil")
+	}
+	if _, err := s.archive(t.Context(), false); err != nil {
+		t.Fatalf("archive after a cancelled quick_check = %v, want ok", err)
 	}
 }

@@ -254,7 +254,7 @@ func TestCheckAgainClearsDamage(t *testing.T) {
 				return
 			}
 			startArcLoop(t, e.s, nil).wait(t)
-			if st := e.s.ArchiveStatus(t.Context()); st.State != kanban.ArchiveOK {
+			if st := mustStatus(t, e.s); st.State != kanban.ArchiveOK {
 				t.Fatalf("state after a loop run = %s (%s), want ok", st.State, st.Message)
 			}
 		})

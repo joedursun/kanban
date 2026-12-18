@@ -80,7 +80,7 @@ func (s *Server) archiveRoutes(mux *http.ServeMux) {
 	}))
 
 	mux.Handle("GET /api/archive/status", s.handle(http.StatusOK, func(r *http.Request) (any, error) {
-		return svc.ArchiveStatus(r.Context()), nil
+		return svc.ArchiveStatus(r.Context())
 	}))
 	mux.Handle("GET /api/archive/preview", s.handle(http.StatusOK, func(r *http.Request) (any, error) {
 		days, err := intParam(r.URL.Query().Get("older_than_days"), "older_than_days")

@@ -378,7 +378,7 @@ func TestIntegrityDamageAgrees(t *testing.T) {
 	wantSameBytes(t, arcCopyFile(e.path), old, "copy of a damaged archive")
 	wantStatus := func(what string) {
 		t.Helper()
-		if st := s.ArchiveStatus(t.Context()); st.State != kanban.ArchiveDamaged || !strings.Contains(st.Message, "kanban archive recover") {
+		if st := mustStatus(t, s); st.State != kanban.ArchiveDamaged || !strings.Contains(st.Message, "kanban archive recover") {
 			t.Fatalf("ArchiveStatus %s = %s, %q, want damaged", what, st.State, st.Message)
 		}
 	}
@@ -438,12 +438,17 @@ func TestBadDocKeepsGoodCopy(t *testing.T) {
 }
 
 // wantPlainError checks that err is an error that does not name recover, and that the state is not damaged.
+// The status read can fail for the same cause. Then its error must not name recover.
 func wantPlainError(t *testing.T, s *kanban.Service, err error, what string) {
 	t.Helper()
 	if err == nil || strings.Contains(err.Error(), "recover") {
 		t.Fatalf("%s = %v, want an error that does not name recover", what, err)
 	}
-	if st := s.ArchiveStatus(t.Context()); st.State == kanban.ArchiveDamaged || strings.Contains(st.Message, "recover") {
+	st, stErr := s.ArchiveStatus(t.Context())
+	if stErr != nil && strings.Contains(stErr.Error(), "recover") {
+		t.Fatalf("%s: ArchiveStatus error = %v, want an error that does not name recover", what, stErr)
+	}
+	if st.State == kanban.ArchiveDamaged || strings.Contains(st.Message, "recover") {
 		t.Fatalf("%s: status %s, %q, want not damaged", what, st.State, st.Message)
 	}
 }

@@ -8,15 +8,11 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 
 	"github.com/joedursun/kanban/internal/kanban"
 	"github.com/joedursun/kanban/internal/mcpserver"
 )
-
-// mcpTransport returns the transport of "kanban mcp". Tests replace it.
-var mcpTransport = func() mcp.Transport { return &mcp.StdioTransport{} }
 
 func (a *app) mcpCmd() *cobra.Command {
 	var actorFlag string
@@ -43,7 +39,7 @@ func (a *app) mcpCmd() *cobra.Command {
 				context.AfterFunc(ctx, waiter.Close)
 				srv := mcpserver.New(svc, kanban.Version, mcpserver.WithDefaultActor(actor.Name), mcpserver.WithWaiter(waiter),
 					mcpserver.WithWaitDefault(mcpserver.DefaultStdioWait), mcpserver.WithMaxWait(mcpserver.MaxStdioWait))
-				err := srv.Run(ctx, mcpTransport())
+				err := srv.Run(ctx, a.transport())
 				if ctx.Err() != nil {
 					return nil
 				}

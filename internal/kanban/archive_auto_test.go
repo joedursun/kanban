@@ -239,7 +239,7 @@ func TestAutoArchiveSkipsConflicts(t *testing.T) {
 			t.Fatalf("archive row of %s is gone", task.Key)
 		}
 	}
-	if got := e.s.ArchiveStatus(t.Context()).Conflicts; !slices.Equal(got, keysOf(taskIDs(olds)...)) {
+	if got := mustStatus(t, e.s).Conflicts; !slices.Equal(got, keysOf(taskIDs(olds)...)) {
 		t.Fatalf("ArchiveStatus conflicts = %v, want %v", got, keysOf(taskIDs(olds)...))
 	}
 	mustAuto(t, e.s, 0)
@@ -454,7 +454,7 @@ func TestStartArchiveConflictsAreSilent(t *testing.T) {
 		t.Fatalf("errors with conflicts = %v, want none", errs)
 	}
 	wantNotLive(t, e.s, last.ID)
-	if got := e.s.ArchiveStatus(t.Context()).Conflicts; len(got) != len(olds) {
+	if got := mustStatus(t, e.s).Conflicts; len(got) != len(olds) {
 		t.Fatalf("ArchiveStatus conflicts = %v, want %d keys", got, len(olds))
 	}
 }

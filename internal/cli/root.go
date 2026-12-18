@@ -10,21 +10,28 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 
 	"github.com/joedursun/kanban/internal/kanban"
 )
 
-// app holds the persistent flags and the output stream.
+// app holds the persistent flags, the output stream and the dependencies of one run.
 type app struct {
 	db     string
 	asJSON bool
 	as     string
 	out    io.Writer
+	deps
 }
 
-// openOptions are the options of each kanban.Open. Tests set them.
-var openOptions []kanban.Option
+// deps are the dependencies of a run that tests replace.
+type deps struct {
+	openOptions []kanban.Option      // options of each kanban.Open
+	transport   func() mcp.Transport // transport of "kanban mcp"
+}
+
+func stdioTransport() mcp.Transport { return &mcp.StdioTransport{} }
 
 // defaultDB returns $KANBAN_DB, or ~/.kanban/kanban.db.
 func defaultDB() string {
@@ -41,7 +48,12 @@ func defaultDB() string {
 // Run runs the CLI with args and returns the process exit code.
 // On error it prints "error: <message>" to stderr and returns 1.
 func Run(args []string, stdout, stderr io.Writer) int {
-	a := &app{out: stdout}
+	return run(deps{transport: stdioTransport}, args, stdout, stderr)
+}
+
+// run is Run with the dependencies d.
+func run(d deps, args []string, stdout, stderr io.Writer) int {
+	a := &app{out: stdout, deps: d}
 	root := &cobra.Command{
 		Use:           "kanban",
 		Short:         "A local kanban board with a web UI, a REST API, and an MCP endpoint",
@@ -65,7 +77,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 // withService opens the database, calls fn, and closes the database.
 func (a *app) withService(fn func(svc *kanban.Service) error) error {
-	svc, err := kanban.Open(a.db, openOptions...)
+	svc, err := kanban.Open(a.db, a.openOptions...)
 	if err != nil {
 		return err
 	}

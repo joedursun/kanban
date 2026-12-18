@@ -108,7 +108,9 @@ func passing(ctx context.Context, err error) bool {
 // A failure that is not about the archive file gives err and no state.
 func (s *Service) openArchive(ctx context.Context, path string, create bool) (*sql.DB, os.FileInfo, ArchiveState, string, error) {
 	plain := func(err error) (*sql.DB, os.FileInfo, ArchiveState, string, error) { return nil, nil, "", "", err }
-	if len(recoveringSets(path)) > 0 {
+	if sets, err := recoveringSets(path); err != nil {
+		return plain(err)
+	} else if len(sets) > 0 {
 		return nil, nil, ArchiveDamaged, "a recover of archive.db did not finish. Run `kanban archive recover`.", nil
 	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
@@ -298,8 +300,9 @@ func damagedMsg(why string) string {
 }
 
 // arcFail sets state damaged when err is a SQLite CORRUPT or NOTADB error and the archive fails
-// quick_check. A sound archive means the damage is in the live file. It returns err.
-func (s *Service) arcFail(err error) error {
+// quick_check. A sound archive means the damage is in the live file. A quick_check that does not
+// finish, such as after a cancel, sets no state. It returns err.
+func (s *Service) arcFail(ctx context.Context, err error) error {
 	if c := sqliteCode(err); c != sqliteCorrupt && c != sqliteNotADB {
 		return err
 	}
@@ -309,7 +312,10 @@ func (s *Service) arcFail(err error) error {
 	if a.db == nil || a.state != ArchiveOK {
 		return err
 	}
-	damage, qErr := quickDamage(context.Background(), a.db)
+	damage, qErr := quickDamage(ctx, a.db)
+	if passing(ctx, qErr) {
+		return err
+	}
 	if qErr != nil {
 		damage = qErr.Error()
 	}
@@ -354,7 +360,7 @@ func (s *Service) archivedAttachment(ctx context.Context, id int64) (Attachment,
 	var created string
 	if err := arc.QueryRowContext(ctx, "SELECT task_id, name, content_type, size, data, created_at, sha256 FROM archived_attachments WHERE id = ?", id).
 		Scan(&a.TaskID, &a.Name, &a.ContentType, &a.Size, &data, &created, &sum); err != nil {
-		return Attachment{}, nil, s.arcFail(err)
+		return Attachment{}, nil, s.arcFail(ctx, err)
 	}
 	if h := sha256.Sum256(data); !bytes.Equal(h[:], sum) {
 		return Attachment{}, nil, fmt.Errorf("archived attachment %d: %w", id, errBadDoc)

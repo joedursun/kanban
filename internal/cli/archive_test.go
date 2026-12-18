@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/joedursun/kanban/internal/cli"
 	"github.com/joedursun/kanban/internal/kanban"
 )
 
@@ -290,8 +289,8 @@ func TestArchiveVerifyDamaged(t *testing.T) {
 func TestArchiveListDates(t *testing.T) {
 	day1 := time.Date(2026, 7, 10, 0, 0, 0, 0, time.Local)
 	now := day1
-	cli.SetOpenOptions(t, kanban.WithClock(func() time.Time { return now }))
 	c := newCLI(t)
+	c.env.OpenOptions = []kanban.Option{kanban.WithClock(func() time.Time { return now })}
 	c.ok("task", "add", "first")
 	c.ok("archive", "add", "K-1")
 	now = day1.Add(24*time.Hour - time.Second)

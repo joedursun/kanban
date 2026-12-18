@@ -105,7 +105,7 @@ func (s *Service) checkFile(ctx context.Context, db *sql.DB) (arcCheck, error) {
 func (s *Service) fullCheck(ctx context.Context, arc *sql.DB) (arcCheck, error) {
 	c, err := s.checkFile(ctx, arc)
 	if err != nil {
-		return c, s.arcFail(err)
+		return c, s.arcFail(ctx, err)
 	}
 	s.markChecked(c.damage())
 	return c, nil
@@ -188,19 +188,22 @@ func (s *Service) VerifyArchive(ctx context.Context) (VerifyReport, error) {
 		return VerifyReport{}, forbidden("only the user can verify the archive")
 	}
 	rep := VerifyReport{Integrity: []string{}, BadRows: []string{}, Settle: SettleReport{Removed: []string{}, Conflicts: []string{}}}
-	if err := s.recheck(ctx); err != nil {
-		rep.Status = s.ArchiveStatus(ctx)
+	// fail returns err with the status in the report. It drops a failure of the status read, because err is the cause.
+	fail := func(err error) (VerifyReport, error) {
+		rep.Status, _ = s.ArchiveStatus(ctx)
 		return rep, err
+	}
+	if err := s.recheck(ctx); err != nil {
+		return fail(err)
 	}
 	arc, err := s.archive(ctx, false)
 	if err == errNoArchive {
 		rep.Integrity, rep.IndexOK = []string{"ok"}, true
-		rep.Status = s.ArchiveStatus(ctx)
-		return rep, nil
+		rep.Status, err = s.ArchiveStatus(ctx)
+		return rep, err
 	}
 	if err != nil {
-		rep.Status = s.ArchiveStatus(ctx)
-		return rep, err
+		return fail(err)
 	}
 	c, err := s.fullCheck(ctx, arc)
 	if err == nil && c.damage() == "" && !c.indexOK {
@@ -213,7 +216,7 @@ func (s *Service) VerifyArchive(ctx context.Context) (VerifyReport, error) {
 		rep.Integrity, rep.IndexOK, rep.BadRows = c.integrity, c.indexOK, c.bad
 	}
 	if err != nil {
-		return rep, s.arcFail(err)
+		return rep, s.arcFail(ctx, err)
 	}
 	if c.ok() {
 		if rep.Settle, err = s.SettleArchive(ctx); err != nil {
@@ -224,8 +227,8 @@ func (s *Service) VerifyArchive(ctx context.Context) (VerifyReport, error) {
 			return rep, err
 		}
 	}
-	rep.Status = s.ArchiveStatus(ctx)
-	return rep, nil
+	rep.Status, err = s.ArchiveStatus(ctx)
+	return rep, err
 }
 
 // recheck runs the full check again on a file that failed it, and clears state damaged when the check passes (12.43).
@@ -301,10 +304,10 @@ func (s *Service) copyArchive(ctx context.Context, force, check bool) (bool, err
 
 	dst := s.arcCopyPath()
 	tmp := dst + ".tmp-" + pidText
-	removeTemps(dst + ".tmp-*")
-	defer removeTemps(tmp + "*")
+	removeTemps(dst + ".tmp-")
+	defer removeTemps(tmp)
 	if err := vacuumInto(ctx, arc, tmp); err != nil {
-		return false, s.arcFail(err)
+		return false, s.arcFail(ctx, err)
 	}
 	if err := s.hook("copy.written"); err != nil {
 		return false, err
@@ -413,9 +416,27 @@ func (s *Service) endLease(ctx context.Context, lease, copyAt, mark string) erro
 	})
 }
 
-// removeTemps removes the files that match pattern.
-func removeTemps(pattern string) {
-	names, _ := filepath.Glob(pattern)
+// filesWithPrefix returns the files whose path starts with prefix. A missing directory gives no files.
+// It does not read prefix as a pattern, so a path with a character such as [ is safe.
+func filesWithPrefix(prefix string) ([]string, error) {
+	dir, base := filepath.Dir(prefix), filepath.Base(prefix)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	var names []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), base) {
+			names = append(names, filepath.Join(dir, e.Name()))
+		}
+	}
+	return names, err
+}
+
+// removeTemps removes the files whose path starts with prefix.
+func removeTemps(prefix string) {
+	// A failure leaves a temp file that the next run removes.
+	names, _ := filesWithPrefix(prefix)
 	for _, n := range names {
 		os.Remove(n)
 	}
@@ -438,11 +459,13 @@ func syncDir(dir string) error {
 	return errors.Join(f.Sync(), f.Close())
 }
 
-// ArchiveStatus returns the state of the archive. It never makes the archive.
-func (s *Service) ArchiveStatus(ctx context.Context) ArchiveStatus {
+// ArchiveStatus returns the state of the archive. It never makes the archive. A state other than ok
+// is a result and no error. The error is a failure to read the state, the tasks or the conflicts.
+func (s *Service) ArchiveStatus(ctx context.Context) (ArchiveStatus, error) {
 	st := ArchiveStatus{Path: s.arcPath(), CopyPath: s.arcCopyPath(), Conflicts: []string{}}
-	arc, _ := s.archive(ctx, false)
+	arc, err := s.archive(ctx, false)
 	s.arc.mu.Lock()
+	known := s.arc.state != ""
 	st.State, st.Message = cmpState(s.arc.state), s.arc.msg
 	if !s.arc.checked.IsZero() {
 		at := s.arc.checked
@@ -463,10 +486,16 @@ func (s *Service) ArchiveStatus(ctx context.Context) ArchiveStatus {
 		}
 	}
 	if arc == nil {
-		return st
+		// A failure with a state is in State and Message.
+		if err != nil && !known {
+			return st, err
+		}
+		return st, nil
 	}
-	arc.QueryRowContext(ctx, "SELECT count(*) FROM archived_tasks").Scan(&st.Tasks)
-	s.readTx(ctx, func(tx *txn) error {
+	if err := arc.QueryRowContext(ctx, "SELECT count(*) FROM archived_tasks").Scan(&st.Tasks); err != nil {
+		return st, s.arcFail(ctx, err)
+	}
+	err = s.readTx(ctx, func(tx *txn) error {
 		ids, err := queryIDs(ctx, tx, "SELECT id FROM tasks ORDER BY id")
 		if err == nil {
 			_, st.Conflicts, err = classify(ctx, tx, arc, ids)
@@ -476,7 +505,7 @@ func (s *Service) ArchiveStatus(ctx context.Context) ArchiveStatus {
 	if st.Conflicts == nil {
 		st.Conflicts = []string{}
 	}
-	return st
+	return st, err
 }
 
 // cmpState returns none for the empty state of a handle that never opened.
@@ -530,8 +559,11 @@ func setFile(base string) string {
 
 // recoveringSets returns the base names of the recovering sets of path. A set is there when its
 // main file or its WAL file is there (12.44).
-func recoveringSets(path string) []string {
-	names, _ := filepath.Glob(path + ".recovering-*")
+func recoveringSets(path string) ([]string, error) {
+	names, err := filesWithPrefix(path + ".recovering-")
+	if err != nil {
+		return nil, err
+	}
 	var sets []string
 	for _, n := range names {
 		base := strings.TrimSuffix(strings.TrimSuffix(n, "-wal"), "-shm")
@@ -539,7 +571,7 @@ func recoveringSets(path string) []string {
 			sets = append(sets, base)
 		}
 	}
-	return sets
+	return sets, nil
 }
 
 // RecoverArchive replaces a damaged or missing archive.db with a new file (5.10, 12.28). It first
@@ -578,8 +610,8 @@ func (s *Service) RecoverArchive(ctx context.Context, empty bool) (RecoverReport
 		s.dropArchive()
 		path := s.arcPath()
 		tmp := path + ".tmp-" + pidText
-		removeTemps(path + ".tmp-*")
-		defer removeTemps(tmp + "*")
+		removeTemps(path + ".tmp-")
+		defer removeTemps(tmp)
 		sets, err := s.buildArchive(ctx, tx, tmp, empty, &rep)
 		if err == nil {
 			err = s.hook("recover.built")
@@ -657,7 +689,10 @@ func (s *Service) buildArchive(ctx context.Context, tx *txn, tmp string, empty b
 	}); err != nil {
 		return nil, err
 	}
-	sets := recoveringSets(path)
+	sets, err := recoveringSets(path)
+	if err != nil {
+		return nil, err
+	}
 	sources := slices.Clone(sets)
 	if setFile(path) != "" && sameSetIn(path, sets) == "" {
 		sources = append(sources, path)
@@ -856,7 +891,7 @@ func (s *Service) salvageSet(ctx context.Context, dst *sql.DB, base, lone string
 	if setFile(base) == base {
 		return s.salvage(ctx, dst, base, filepath.Base(base), k, rep)
 	}
-	defer removeTemps(lone + "*")
+	defer removeTemps(lone)
 	if err := ensureFile(lone); err != nil {
 		return err
 	}

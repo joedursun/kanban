@@ -176,7 +176,7 @@ func (s *Service) archiveTasks(ctx context.Context, ids []int64, opts archiveOpt
 			return err
 		})
 		if err != nil {
-			return res, s.arcFail(err)
+			return res, s.arcFail(ctx, err)
 		}
 		res.add(part)
 		ids = ids[n:]
@@ -586,7 +586,7 @@ func (s *Service) RestoreTasks(ctx context.Context, ids []int64) (BulkResult, er
 	for batch := range slices.Chunk(ids, archiveBatch) {
 		part, err := s.restoreBatch(ctx, batch)
 		if err != nil {
-			return res, s.arcFail(err)
+			return res, s.arcFail(ctx, err)
 		}
 		res.add(part)
 	}
@@ -900,7 +900,7 @@ func (s *Service) DeleteArchived(ctx context.Context, ids []int64) (BulkResult, 
 			return setSetting(ctx, tx, "archive_delete_at", s.stamp()+"|"+rand.Text(), false)
 		})
 		if err != nil {
-			return res, s.arcFail(err)
+			return res, s.arcFail(ctx, err)
 		}
 		res.add(part)
 	}
@@ -913,7 +913,7 @@ func (s *Service) DeleteArchived(ctx context.Context, ids []int64) (BulkResult, 
 	// No row changes, so this runs without the live lock. A failure here is not a failure of the
 	// committed delete (12.33).
 	if arc, err := s.archive(ctx, false); err == nil {
-		s.arcFail(compactArchive(ctx, arc))
+		s.arcFail(ctx, compactArchive(ctx, arc))
 	}
 	s.refreshCopy(ctx) // the copy must lose the deleted tickets
 	return res, nil
@@ -1039,5 +1039,5 @@ func (s *Service) SettleArchive(ctx context.Context) (SettleReport, error) {
 		}
 		return reserveIDs(ctx, tx, arc)
 	})
-	return rep, s.arcFail(err)
+	return rep, s.arcFail(ctx, err)
 }

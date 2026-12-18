@@ -212,7 +212,10 @@ func (a *app) archiveStatusCmd() *cobra.Command {
 		Short: "Show the state of the archive file and its copy",
 		Args:  cobra.NoArgs,
 		RunE: a.run(func(ctx context.Context, svc *kanban.Service, _ []string) error {
-			st := svc.ArchiveStatus(ctx)
+			st, err := svc.ArchiveStatus(ctx)
+			if err != nil {
+				return err
+			}
 			return a.print(st, func(w io.Writer) { printStatus(w, st) })
 		}),
 	}

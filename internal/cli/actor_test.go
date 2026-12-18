@@ -4,19 +4,18 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/joedursun/kanban/internal/cli"
 	"github.com/joedursun/kanban/internal/kanban"
 )
 
-// lastWriteActor records the actor of each store write and returns a func that gives the last one.
-func lastWriteActor(t *testing.T) func() kanban.Actor {
+// lastWriteActor records the actor of each store write of c and returns a func that gives the last one.
+func lastWriteActor(c *cliEnv) func() kanban.Actor {
 	var mu sync.Mutex
 	var last kanban.Actor
-	cli.SetOpenOptions(t, kanban.WithWriteHook(func(a kanban.Actor) {
+	c.env.OpenOptions = []kanban.Option{kanban.WithWriteHook(func(a kanban.Actor) {
 		mu.Lock()
 		defer mu.Unlock()
 		last = a
-	}))
+	})}
 	return func() kanban.Actor {
 		mu.Lock()
 		defer mu.Unlock()
@@ -27,8 +26,8 @@ func lastWriteActor(t *testing.T) func() kanban.Actor {
 }
 
 func TestCLIActor(t *testing.T) {
-	last := lastWriteActor(t)
 	c := newCLI(t)
+	last := lastWriteActor(c)
 	worker1 := kanban.AgentActor("worker-1")
 	worker2 := kanban.AgentActor("worker-2")
 	tests := []struct {

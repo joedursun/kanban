@@ -15,8 +15,9 @@ import (
 
 // cliEnv runs commands against one database file.
 type cliEnv struct {
-	t  *testing.T
-	db string
+	t   *testing.T
+	db  string
+	env cli.Env
 }
 
 func newCLI(t *testing.T) *cliEnv {
@@ -25,12 +26,14 @@ func newCLI(t *testing.T) *cliEnv {
 
 // run runs the CLI with --db and returns the exit code and the output.
 func (c *cliEnv) run(args ...string) (code int, stdout, stderr string) {
-	return runRaw(append([]string{"--db", c.db}, args...)...)
+	return runEnv(c.env, append([]string{"--db", c.db}, args...)...)
 }
 
-func runRaw(args ...string) (code int, stdout, stderr string) {
+func runRaw(args ...string) (code int, stdout, stderr string) { return runEnv(cli.Env{}, args...) }
+
+func runEnv(env cli.Env, args ...string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	code = cli.Run(args, &out, &errOut)
+	code = env.Run(args, &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 

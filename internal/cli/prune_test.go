@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/joedursun/kanban/internal/cli"
 	"github.com/joedursun/kanban/internal/kanban"
 )
 
@@ -41,7 +40,7 @@ func TestEventRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cli.SetOpenOptions(t, kanban.WithClock(func() time.Time { return t0.Add(31 * 24 * time.Hour) }))
+	c.env.OpenOptions = []kanban.Option{kanban.WithClock(func() time.Time { return t0.Add(31 * 24 * time.Hour) })}
 
 	c.ok("task", "list")
 	old := eventCount(t, c)

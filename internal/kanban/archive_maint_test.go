@@ -3,6 +3,7 @@ package kanban_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -323,7 +324,7 @@ func TestCopyArchive(t *testing.T) {
 		t.Fatalf("copy mode = %v, %v, want 0600", fi, err)
 	}
 	wantNoTemp(t, e.path)
-	if st := e.s.ArchiveStatus(ctx); st.CopyAt == nil || !st.CopyAt.Equal(copyAt) {
+	if st := mustStatus(t, e.s); st.CopyAt == nil || !st.CopyAt.Equal(copyAt) {
 		t.Fatalf("ArchiveStatus copy_at = %v, want %v", st.CopyAt, copyAt)
 	}
 
@@ -629,10 +630,24 @@ func TestDeleteCopyWaitsForLease(t *testing.T) {
 	}
 }
 
+// A status that does not read gives an error, not state none or 0 tasks.
+func TestArchiveStatusReadFailure(t *testing.T) {
+	for _, archived := range []bool{false, true} {
+		e := newArcEnv(t)
+		if archived {
+			mustArchive(t, e.s, taskIDs(mustCreateTitles(t, e.s, kanban.Done, "a"))...)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if st, err := e.s.ArchiveStatus(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("ArchiveStatus with a cancelled context, archived %t = %+v, %v, want context.Canceled", archived, st, err)
+		}
+	}
+}
+
 func TestArchiveStatus(t *testing.T) {
 	e := newArcEnv(t)
-	ctx := t.Context()
-	st := e.s.ArchiveStatus(ctx)
+	st := mustStatus(t, e.s)
 	if st.State != kanban.ArchiveNone || st.Path != arcFile(e.path) || st.CopyPath != arcCopyFile(e.path) ||
 		st.CopyAt != nil || st.Tasks != 0 || st.Conflicts == nil || len(st.Conflicts) != 0 || st.Message != "" {
 		t.Fatalf("ArchiveStatus with no archive = %+v", st)
@@ -647,14 +662,14 @@ func TestArchiveStatus(t *testing.T) {
 	mustCopy(t, e.s)
 	// c comes back from an old backup: a conflict.
 	insertLiveCopy(t, e.s, tasks[2], "old", tasks[2].UpdatedAt.Add(-time.Hour))
-	st = e.s.ArchiveStatus(ctx)
+	st = mustStatus(t, e.s)
 	if st.State != kanban.ArchiveOK || st.Message != "" || st.Tasks != 3 || st.Bytes <= 0 ||
 		st.CopyAt == nil || !st.CopyAt.Equal(copyAt) || !slices.Equal(st.Conflicts, keysOf(tasks[2].ID)) {
 		t.Fatalf("ArchiveStatus = %+v, want ok, 3 tasks, copy at %v, conflict %s", st, copyAt, tasks[2].Key)
 	}
 
 	junkIndexPage(t, e.path)
-	st = e.open(t).ArchiveStatus(ctx)
+	st = mustStatus(t, e.open(t))
 	if st.State != kanban.ArchiveDamaged || !strings.Contains(st.Message, "kanban archive recover") {
 		t.Fatalf("ArchiveStatus of a damaged archive = %+v", st)
 	}

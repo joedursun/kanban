@@ -2,28 +2,29 @@ package cli
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/joedursun/kanban/internal/kanban"
 )
 
-// SetOpenOptions adds opts to each kanban.Open of the CLI until the end of the test.
-func SetOpenOptions(t *testing.T, opts ...kanban.Option) {
-	old := openOptions
-	openOptions = opts
-	t.Cleanup(func() { openOptions = old })
+// Env replaces the dependencies of the CLI runs of one test. The zero value is the Env of Run.
+type Env struct {
+	OpenOptions []kanban.Option // added to each kanban.Open
+	Transport   mcp.Transport   // "kanban mcp" serves on it; nil means stdio
 }
 
-// SetMCPTransport makes "kanban mcp" serve on tr until the end of the test.
-func SetMCPTransport(t *testing.T, tr mcp.Transport) {
-	old := mcpTransport
-	mcpTransport = func() mcp.Transport { return tr }
-	t.Cleanup(func() { mcpTransport = old })
+// Run is Run with the dependencies of e.
+func (e Env) Run(args []string, stdout, stderr io.Writer) int {
+	d := deps{openOptions: e.OpenOptions, transport: stdioTransport}
+	if e.Transport != nil {
+		d.transport = func() mcp.Transport { return e.Transport }
+	}
+	return run(d, args, stdout, stderr)
 }
 
 // Serve runs the HTTP server of "kanban serve" on ln with h until ctx ends.

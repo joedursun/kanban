@@ -112,17 +112,18 @@ type notifier struct {
 }
 
 // subscribe accepts only the URIs of the events resources.
-func (n *notifier) subscribe(_ context.Context, req *mcp.SubscribeRequest) error {
+func (n *notifier) subscribe(ctx context.Context, req *mcp.SubscribeRequest) error {
 	if _, ok := parseEventsURI(req.Params.URI); !ok {
 		return mcp.ResourceNotFoundError(req.Params.URI)
 	}
-	return n.start()
+	return n.start(ctx)
 }
 
 func (n *notifier) unsubscribe(context.Context, *mcp.UnsubscribeRequest) error { return nil }
 
 // start registers on the waiter and reads the head before the subscription starts, so no later event is lost.
-func (n *notifier) start() error {
+// ctx is only for the read of the head. The goroutine stops when the waiter stops.
+func (n *notifier) start(ctx context.Context) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.started {
@@ -132,7 +133,7 @@ func (n *notifier) start() error {
 	if err != nil {
 		return err
 	}
-	_, head, err := n.svc.EventHead(context.Background())
+	_, head, err := n.svc.EventHead(ctx)
 	if err != nil {
 		reg.Unregister()
 		return err

@@ -17,7 +17,7 @@ var EventURIs = eventURIs
 // StartNotifier starts the resources notifier of a server on w. done is closed when its goroutine stops.
 func StartNotifier(svc *kanban.Service, w *kanban.Waiter) (done <-chan struct{}, err error) {
 	n := &notifier{svc: svc, waiter: w, srv: mcp.NewServer(&mcp.Implementation{Name: "test"}, nil)}
-	if err := n.start(); err != nil {
+	if err := n.start(context.Background()); err != nil {
 		return nil, err
 	}
 	return n.done, nil

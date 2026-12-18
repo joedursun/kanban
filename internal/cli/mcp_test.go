@@ -60,8 +60,9 @@ func TestMCPStdio(t *testing.T) {
 // mcpActor runs "kanban mcp" in the process with args and returns the store actor of one create_task.
 func mcpActor(t *testing.T, args ...string) kanban.Actor {
 	t.Helper()
-	last := lastWriteActor(t)
-	cs, wait := startMCP(t, newCLI(t), args...)
+	c := newCLI(t)
+	last := lastWriteActor(c)
+	cs, wait := startMCP(t, c, args...)
 	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "create_task", Arguments: map[string]any{"title": "x"}})
 	if err != nil || res.IsError {
 		t.Fatalf("create_task: err %v, result %+v", err, res)
@@ -76,10 +77,11 @@ func mcpActor(t *testing.T, args ...string) kanban.Actor {
 func startMCP(t *testing.T, c *cliEnv, args ...string) (cs *mcp.ClientSession, wait func()) {
 	t.Helper()
 	clientT, serverT := mcp.NewInMemoryTransports()
-	cli.SetMCPTransport(t, serverT)
+	env := c.env
+	env.Transport = serverT
 	done := make(chan string, 1)
 	go func() {
-		code, _, stderr := c.run(append([]string{"mcp"}, args...)...)
+		code, _, stderr := runEnv(env, append([]string{"--db", c.db, "mcp"}, args...)...)
 		done <- fmt.Sprintf("exit %d: %s", code, stderr)
 	}()
 	type session struct {

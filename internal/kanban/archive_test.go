@@ -143,6 +143,15 @@ func mustArchive(t *testing.T, s *kanban.Service, ids ...int64) {
 	wantBulk(t, "ArchiveTasks", res, keysOf(ids...))
 }
 
+func mustStatus(t *testing.T, s *kanban.Service) kanban.ArchiveStatus {
+	t.Helper()
+	st, err := s.ArchiveStatus(t.Context())
+	if err != nil {
+		t.Fatalf("ArchiveStatus: %v", err)
+	}
+	return st
+}
+
 func mustRestore(t *testing.T, s *kanban.Service, ids ...int64) {
 	t.Helper()
 	res, err := s.RestoreTasks(t.Context(), ids)

@@ -310,7 +310,7 @@ FROM archived_tasks a WHERE `+pageWhere+" ORDER BY a.archived_at DESC, a.id DESC
 			})
 	})
 	if err != nil {
-		return page, s.arcFail(err)
+		return page, s.arcFail(ctx, err)
 	}
 	if len(page.Tasks) > limit {
 		page.Tasks, stamps = page.Tasks[:limit], stamps[:limit]
@@ -338,7 +338,7 @@ FROM archived_tasks a WHERE `+pageWhere+" ORDER BY a.archived_at DESC, a.id DESC
 				return nil
 			})
 	}); err != nil {
-		return page, s.arcFail(err)
+		return page, s.arcFail(ctx, err)
 	}
 	live, err := queryIDs(ctx, s.db, "SELECT id FROM tasks WHERE id IN ("+placeholders(len(ids))+")", ids...)
 	for _, id := range live {
@@ -392,7 +392,7 @@ func (s *Service) GetArchivedTask(ctx context.Context, id int64) (ArchivedTask, 
 	if err == sql.ErrNoRows {
 		return ArchivedTask{}, archivedNotFound(id)
 	} else if err != nil {
-		return ArchivedTask{}, s.arcFail(err)
+		return ArchivedTask{}, s.arcFail(ctx, err)
 	}
 	d, err := decodeDoc(doc, sum)
 	if err != nil {
