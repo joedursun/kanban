@@ -34,6 +34,8 @@ type Service struct {
 	// the row read. Both are nil outside tests.
 	pruneHook  func()
 	eventsHook func()
+	// watchHook gets each connection that Watch pins. It is nil outside tests.
+	watchHook func(*sql.Conn)
 
 	path string    // the live file
 	arc  arcHandle // the archive; see archive.go
